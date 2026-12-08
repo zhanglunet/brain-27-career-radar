@@ -9,6 +9,7 @@ import { createDraftStore } from '../lib/local-apply/drafter.ts';
 import {
   loadOrgResearch,
   saveOrgResearch,
+  orgResearchPath,
   ORG_RESEARCH_TTL_DAYS,
 } from '../lib/local-apply/org-research.ts';
 
@@ -164,7 +165,8 @@ test('G7: 缓存是线索——record 恒带须复核声明', () => {
   const dir = mkdtempSync(join(tmpdir(), 'b27-org-'));
   saveOrgResearch(dir, 'X 大学', ['占位'], new Date());
   const raw = JSON.parse(
-    readFileSync(join(dir, 'x-大学.md.json'), 'utf-8'),
+    // 文件名取自模块自身路径函数（勿硬编码——大小写敏感文件系统上会走空）
+    readFileSync(orgResearchPath(dir, 'X 大学'), 'utf-8'),
   );
   assert.match(raw.disclaimer, /复核/);
 });
