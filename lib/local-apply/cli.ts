@@ -287,6 +287,11 @@ export function cmdMatch(
       d.dimension === "direction" ? "方向" : d.dimension === "mentor" ? "导师" : "条件";
     lines.push(`  ${label} ${d.score.toFixed(2)}×${d.weight}：${d.reasons.join("；")}`);
   }
+  // G2 硬门：资格/语言二值判定（fail ✗ / flag ⚠），置于维度之后、缺口之前。
+  for (const g of result.hardGates ?? []) {
+    const mark = g.verdict === "fail" ? "✗" : g.verdict === "flag" ? "⚠" : "✓";
+    lines.push(`  硬门[${g.gate === "degree" ? "资格" : "语言"}] ${mark} ${g.reason}`);
+  }
   if (result.gaps.length > 0) {
     lines.push(`缺口 ${result.gaps.length} 项：`);
     for (const g of result.gaps) lines.push(`  - ${g}`);
@@ -327,7 +332,91 @@ export function authenticityText(opp: MatchOpportunity, result?: MatchResult): s
   return base;
 }
 
+// ── rank：批量分诊（PRD-097/T3 G5）──
+
+export type RankRow = {
+  id: string;
+  title: string;
+  org?: string;
+  score: number;
+  /** 已过截止日（与「不合格」严格分开，单独成列）。 */
+  expired: boolean;
+  /** 硬门 FAIL（资格不满足；分高也不建议投）。 */
+  hardFail: boolean;
+};
+
+export type RankOptions = {
+  /** shortlist 截断条数（只作用于未过期段），默认 10。 */
+  top?: number;
+  now?: Date;
+};
+
+export type RankResult = {
+  rows: RankRow[];
+  text: string;
+};
+
+/**
+ * G5 批量分诊：缓存内全部机会一次评估，按分排序出 shortlist；
+ * 已过截止日的机会与在投机会严格分开（过期排后、单独标注，不混排）。
+ * 纯本地：只遍历缓存 + matchOpportunity 纯函数。
+ */
+export function cmdRank(
+  cache: OpportunityCache,
+  profile: CliProfile,
+  opts: RankOptions = {},
+): RankResult {
+  const now = opts.now ?? new Date();
+  const top = opts.top ?? 10;
+  const rows: RankRow[] = cache.map((opp) => {
+    const r = matchOpportunity(opp, profile, { now });
+    const expired = (() => {
+      if (!opp.deadline) return false;
+      const dl = new Date(opp.deadline);
+      return !Number.isNaN(dl.getTime()) && dl.getTime() < now.getTime();
+    })();
+    return {
+      id: opp.id,
+      title: opp.title,
+      org: opp.org,
+      score: r.score,
+      expired,
+      hardFail: (r.hardGates ?? []).some((g) => g.verdict === "fail"),
+    };
+  });
+  const active = rows.filter((r) => !r.expired).sort((a, b) => b.score - a.score);
+  const expired = rows.filter((r) => r.expired).sort((a, b) => b.score - a.score);
+  const lines: string[] = [];
+  lines.push(`批量分诊：缓存 ${cache.length} 条，可投 ${active.length} 条，已过期 ${expired.length} 条（严格分开）`);
+  lines.push(`## 可投 shortlist（前 ${Math.min(top, active.length)} / ${active.length}）`);
+  lines.push("| ID | 匹配度 | 硬门 | 标题 |");
+  for (const r of active.slice(0, top)) {
+    lines.push(`| ${r.id} | ${r.score.toFixed(2)} | ${r.hardFail ? "✗ 资格不合格" : "—"} | ${r.title}${r.org ? ` / ${r.org}` : ""} |`);
+  }
+  if (expired.length > 0) {
+    lines.push("## 已过期（不建议投，单列不混排）");
+    lines.push("| ID | 匹配度 | 标题 |");
+    for (const r of expired) {
+      lines.push(`| ${r.id} | ${r.score.toFixed(2)} | ${r.title} |`);
+    }
+  }
+  lines.push("排序仅按规则分；资格是否投由硬门列与用户裁决（brain27 match <id> 看逐维理由）。");
+  return { rows, text: lines.join("\n") };
+}
+
 // ── draft：T3 ──
+
+/**
+ * G4 低分/高缺口警告（轻量确认门形态：本地生成免费，只警告不阻断）。
+ * 返回警告行；无风险返回空串。
+ */
+export function draftWarning(score: number, highGapCount: number): string {
+  const parts: string[] = [];
+  if (score < 0.5) parts.push(`低匹配度警告（${score.toFixed(2)} < 0.50）`);
+  if (highGapCount > 0) parts.push(`高缺口 ${highGapCount} 项`);
+  if (parts.length === 0) return "";
+  return `⚠ ${parts.join("；")}——草稿仍按原样生成，强烈建议先核对硬门与缺口清单再决定是否使用。`;
+}
 
 export type DraftCommandResult = {
   draft: Draft;
@@ -352,6 +441,13 @@ export function cmdDraft(
   // 先跑 T2 拿缺口，再喂给 T3（链式调用）。
   const matchResult = matchOpportunity(opp, profile, { now });
   if (matchResult.guardFlags?.length) throw new Error(guardText(matchResult));
+  // G2 硬门 FAIL：资格不满足，拒绝生成（fail-close；flag 只提示不拦）。
+  const failGates = (matchResult.hardGates ?? []).filter((g) => g.verdict === "fail");
+  if (failGates.length > 0) {
+    throw new Error(
+      `硬门 FAIL，拒绝生成草稿：${failGates.map((g) => g.reason).join("；")}`,
+    );
+  }
   const analysis = toGapAnalysis(matchResult);
   const content = DRAFT_FNS[kind](
     toDrafterOpportunity(opp),
@@ -360,12 +456,13 @@ export function cmdDraft(
   );
   const draft = store.save(kind, opportunityId, content);
   const kindLabel = kind === "cv" ? "简历建议" : kind === "ps" ? "个人陈述" : "套磁信";
+  const highGaps = analysis.gaps.filter((g) => g.severity === "high").length;
+  const warning = draftWarning(matchResult.score, highGaps);
   const lines = [
     `已保存草稿 ${draft.id}（${kindLabel}，版本 v${draft.version}，匹配度 ${matchResult.score.toFixed(2)}）`,
-    guardText(matchResult),
-    "---",
-    content,
   ];
+  if (warning) lines.push(warning);
+  lines.push(guardText(matchResult), "---", content);
   return { draft, text: lines.join("\n") };
 }
 
@@ -474,12 +571,17 @@ export const HELP_TEXT = `brain27 —— 本地申请助手（PRD-080）
 用法：
   brain27 pull --input <opportunities.json> [--type <type>] [--region <region>] [--cache <path>]
       从本地 JSON 载入机会情报到本地缓存（v0.1；云端 MCP/摘要 API 接线是后续事项）
+  brain27 rank [--top N] [--profile <path>] [--cache <path>]
+      批量分诊（PRD-097 G5）：全缓存一次评估排序出 shortlist；已过期单列不混排
   brain27 match <opportunity-id> [--profile <path>] [--cache <path>]
-      T2 匹配度评估 + 缺口分析
+      T2 匹配度评估 + 缺口分析（含硬门：资格 FAIL 拒绝草稿、语言 FLAG 存疑交用户）
   brain27 draft <cv|ps|email> <opportunity-id> [--profile <path>] [--cache <path>]
-      T3 草稿生成（本地存档、版本化；草稿带 AI 标注，需人工改写）
+      T3 草稿生成（本地存档、版本化；草稿带 AI 标注，需人工改写；
+      低分/高缺口先出警告——G4；硬门 FAIL 拒绝——G2）
   brain27 interview <opportunity-id> [--profile <path>] [--cache <path>]
       T4 面试问题集（v0.1 非交互版；交互式模拟是后续事项）
+  brain27 org show <机构名> | org save <机构名> <笔记文本>
+      机构研究缓存（PRD-097 G7）：30 天 TTL；缓存是线索，入稿前须复核
   brain27 status [--profile <path>] [--cache <path>]
       本地数据盘点
   brain27 approvals <list|show|approve|reject|cancel> [id] [--status <七态|all>] [--opportunity <id>] [--note <text>] [--json] [--db <path>]
@@ -491,9 +593,57 @@ export const HELP_TEXT = `brain27 —— 本地申请助手（PRD-080）
 
 默认路径：--profile ~/.brain27/profile.json，--cache ~/.brain27/cache.json，--db ~/.brain27/brain27.db`;
 
+// ── 机构研究缓存（PRD-097/T3 G7）：本地 JSON，30 天 TTL ──
+
+async function orgResearchDir(): Promise<string> {
+  const { homedir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = process.env.BRAIN27_HOME ?? join(homedir(), ".brain27");
+  return join(root, "org-research");
+}
+
+/** `org show/save` 子命令（分派于档案加载之前，与 approvals 同款）。 */
+export async function runOrgCommand(positional: string[]): Promise<number> {
+  const { loadOrgResearch, saveOrgResearch, ORG_RESEARCH_DISCLAIMER } = await import(
+    "./org-research.ts"
+  );
+  const [sub, org, ...rest] = positional;
+  if (sub !== "show" && sub !== "save") {
+    console.error("org 用法：brain27 org show <机构名> | brain27 org save <机构名> <笔记文本>");
+    return 1;
+  }
+  if (!org) {
+    console.error("org 缺少 <机构名>");
+    return 1;
+  }
+  const dir = await orgResearchDir();
+  if (sub === "show") {
+    const hit = loadOrgResearch(dir, org);
+    if (!hit) {
+      console.log(`无「${org}」研究缓存——先从云端情报下钻，再 brain27 org save 入库`);
+      return 0;
+    }
+    const state = hit.fresh ? `fresh（30 天内）` : "stale（超 30 天，须复核后再用）";
+    console.log(`机构研究缓存：${hit.record.org}（${state}，checkedAt ${hit.record.checkedAt}）`);
+    for (const n of hit.record.notes) console.log(`- ${n}`);
+    console.log(`⚠ ${ORG_RESEARCH_DISCLAIMER}`);
+    return 0;
+  }
+  const note = rest.join(" ").trim();
+  if (!note) {
+    console.error("org save 需要 <笔记文本>（一条一行可用 ; 分隔）");
+    return 1;
+  }
+  const notes = note.split(/;\s*/).filter(Boolean);
+  const record = saveOrgResearch(dir, org, notes);
+  console.log(`已保存「${record.org}」研究缓存 ${record.notes.length} 条（${record.checkedAt}）`);
+  console.log(`⚠ ${ORG_RESEARCH_DISCLAIMER}`);
+  return 0;
+}
+
 export type ParsedArgs = {
-  // PRD-175/T3（trend #877）：联合类型追加 "approvals" 一项；既有命令零改动（T1 §5.2）。
-  command: "pull" | "match" | "draft" | "interview" | "status" | "approvals" | "help";
+  // PRD-175/T3（trend #877）追加 "approvals"；PRD-097/T3 第二批追加 "rank"/"org"（G5/G7）。
+  command: "pull" | "rank" | "match" | "draft" | "interview" | "org" | "status" | "approvals" | "help";
   positional: string[];
   flags: Record<string, string | boolean>;
 };
@@ -506,7 +656,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const rest = [...argv];
   if (rest.length > 0 && !rest[0].startsWith("-")) {
     const c = rest.shift() as string;
-    if (c === "pull" || c === "match" || c === "draft" || c === "interview" || c === "status" || c === "approvals") {
+    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "interview" || c === "org" || c === "status" || c === "approvals") {
       command = c;
     } else {
       return { command: "help", positional: [], flags: {} };
@@ -581,6 +731,10 @@ export async function main(argv: string[]): Promise<number> {
     const { runApprovals } = await import("./approval-cli.ts");
     return runApprovals(parsed.positional, parsed.flags);
   }
+  // PRD-097/T3 G7：org 研究缓存同样只依赖本地 JSON，先于档案分派。
+  if (parsed.command === "org") {
+    return runOrgCommand(parsed.positional);
+  }
 
   try {
     if (parsed.command === "pull") {
@@ -615,6 +769,12 @@ export async function main(argv: string[]): Promise<number> {
       } finally { store.close(); }
     }
     const opportunityId = parsed.positional[0];
+    if (parsed.command === "rank") {
+      const topRaw = flagString(parsed.flags, "top");
+      const top = topRaw !== undefined ? Math.max(1, Math.min(100, Number(topRaw) || 10)) : 10;
+      console.log(cmdRank(cache, profile, { top }).text);
+      return 0;
+    }
     if (!opportunityId) throw new Error(`缺少 <opportunity-id>，用法见 brain27 ${parsed.command} --help`);
     if (parsed.command === "match") {
       console.log(cmdMatch(cache, profile, opportunityId).text);

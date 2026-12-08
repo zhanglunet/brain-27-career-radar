@@ -87,6 +87,16 @@ export type LocalProfile = {
   targetTypes?: WikiOpportunityType[];
   /** 资助需求：full=必须全奖，partial=可接受部分，any=无要求（默认）。 */
   fundingNeed?: "full" | "partial" | "any";
+  /**
+   * 语言成绩（可选；PRD-097/T3 G2 语言门用）。命中机会的语言要求时
+   * 有成绩 → pass；无 → FLAG（存疑交用户，不折进总分）。
+   */
+  languageScores?: { ielts?: number; toefl?: number; gre?: number };
+  /**
+   * 5 年路径自述（可选；PRD-097/T3 G3 轨迹契合）。只并入方向维理由
+   * 生成，不改权重、不改分。
+   */
+  careerTrajectory?: string;
 };
 
 export type DimensionScore = {
@@ -113,6 +123,23 @@ export type MatchResult = {
    * 只标记不拦截：不改变 score/dimensions/gaps；无命中时不设置此字段。
    */
   guardFlags?: PostingGuardFlag[];
+  /**
+   * 硬门（PRD-097/T3 G2）：资格/语言在打分前二值判定。
+   * verdict 词表封闭：fail（不合格，CLI 拒绝生成草稿）/ flag（存疑，交用户）/ pass。
+   * 只有无 pass 项时不设置此字段；fail/flag 不改 score（分数语义不变，
+   * 资格是否投由硬门与用户裁决，不用「低分」伪装「不合格」）。
+   */
+  hardGates?: HardGate[];
+};
+
+/** 硬门 verdict 词表（封闭）：fail/flag/pass，无第四态。 */
+export type HardGateVerdict = "fail" | "flag" | "pass";
+
+export type HardGate = {
+  /** 门项词表（封闭）：degree=资格，language=语言成绩。 */
+  gate: "degree" | "language";
+  verdict: HardGateVerdict;
+  reason: string;
 };
 
 export type MatchOptions = {
@@ -168,6 +195,20 @@ function scoreDirection(
   const gaps: string[] = [];
   const rawInterests = profile.researchInterests ?? [];
   const interests = normList(rawInterests);
+  // G3 轨迹契合：并入方向维理由生成（不改分、不改权重）。
+  const trajectory = (profile.careerTrajectory ?? "").trim();
+  if (trajectory) {
+    const oppText = norm([opp.title, opp.body ?? "", (opp.keywords ?? []).join(" ")].join(" "));
+    const trajText = norm(trajectory);
+    const trajHits = [...interests, ...normList(opp.keywords ?? [])].filter(
+      (t) => trajText.includes(t) || oppText.includes(t.slice(0, 4)),
+    );
+    reasons.push(
+      trajHits.length > 0
+        ? `轨迹契合：你的 5 年路径与该机会方向有交叠（${trajHits.slice(0, 3).join("、")}）——面试与 PS 中可正面引用`
+        : "轨迹契合：你的 5 年路径与该机会方向未见交叠——建议在 PS 中说明转向动机",
+    );
+  }
   if (interests.length === 0) {
     reasons.push("未填写研究兴趣，方向维度按中性 0.5 计（建议补全本地档案）");
     return { score: dim("direction", 0.5, reasons), gaps };
@@ -371,6 +412,78 @@ function scoreRequirements(
   };
 }
 
+// ── 硬门（PRD-097/T3 G2）：打分前二值判定，fail 拒绝、flag 存疑交用户 ──
+
+const LANG_REQUIREMENT_RE =
+  /(雅思|ielts|托福|toefl|gre|英语水平|english proficiency)/i;
+
+/**
+ * 语言要求检测：返回命中的要求描述（用于 reason），未命中返回 null。
+ * 检测面 = requirements 条目（正文不做全量扫描，避免把课程名误当门槛）。
+ */
+function detectLanguageRequirement(opp: MatchOpportunity): string | null {
+  for (const r of opp.requirements ?? []) {
+    if (LANG_REQUIREMENT_RE.test(r)) return r.trim();
+  }
+  return null;
+}
+
+function checkHardGates(
+  opp: MatchOpportunity,
+  profile: LocalProfile,
+): HardGate[] {
+  const gates: HardGate[] = [];
+
+  // 门 1：资格（学位门槛二值化——差 0.04 分不是「低分可投」，是不合格）
+  const reqs = normList(opp.requirements ?? []);
+  const degree = norm(profile.degree);
+  const needsPhd = reqs.some(
+    (r) => r.includes("博士") || r.includes("phd") || r.includes("doctoral"),
+  );
+  const needsMaster = reqs.some((r) => r.includes("硕士") || r.includes("master"));
+  if (needsPhd && !degree.includes("博士")) {
+    gates.push({
+      gate: "degree",
+      verdict: "fail",
+      reason: `要求博士学位，你当前为${profile.degree}——不合格，不建议投递`,
+    });
+  } else if (needsMaster && !degree.includes("硕士") && !degree.includes("博士")) {
+    gates.push({
+      gate: "degree",
+      verdict: "fail",
+      reason: `要求硕士以上，你当前为${profile.degree}——不合格`,
+    });
+  } else if (needsPhd || needsMaster) {
+    gates.push({
+      gate: "degree",
+      verdict: "pass",
+      reason: needsPhd ? "学历门槛满足（要求博士）" : "学历门槛满足（要求硕士以上）",
+    });
+  }
+
+  // 门 2：语言（存疑 FLAG 交用户；有成绩则 pass 并展示）
+  const langReq = detectLanguageRequirement(opp);
+  if (langReq) {
+    const scores = profile.languageScores ?? {};
+    const has = scores.ielts !== undefined || scores.toefl !== undefined || scores.gre !== undefined;
+    gates.push(
+      has
+        ? {
+            gate: "language",
+            verdict: "pass",
+            reason: `语言要求「${langReq}」；你的档案成绩：${JSON.stringify(scores)}——是否达标请按项目官网核对`,
+          }
+        : {
+            gate: "language",
+            verdict: "flag",
+            reason: `语言要求「${langReq}」，档案未填语言成绩——存疑，请补成绩或在官网核对后自行裁决`,
+          },
+    );
+  }
+
+  return gates;
+}
+
 // ── 主入口 ─────────────────────────────────────────────────────
 
 /**
@@ -410,6 +523,9 @@ export function matchOpportunity(
     const guard = scanPostingText(opp.body);
     if (guard.flags.length > 0) result.guardFlags = guard.flags;
   }
+  // G2 硬门：全 pass 时不落字段（磁盘/输出零噪音）；fail/flag 如实呈现。
+  const gates = checkHardGates(opp, profile);
+  if (gates.some((g) => g.verdict !== "pass")) result.hardGates = gates;
   return result;
 }
 
