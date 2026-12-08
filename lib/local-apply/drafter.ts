@@ -199,18 +199,23 @@ const lines: string[] = [];
 lines.push(`# 个人陈述（初稿）：${opp.title}`, "");
 lines.push(`我叫${name}，${edu}。`);
 lines.push(
-`我申请${opp.org}的${opp.type}项目（${opp.title}），` +
-`研究兴趣集中在${kwText}方向。`,
+	`我申请${opp.org}的${opp.type}项目（${opp.title}），` +
+	`研究兴趣集中在${kwText}方向。`,
 );
 lines.push("");
 lines.push(`## 学术背景`);
 for (const e of relevantExp) lines.push(`- ${e}`);
 lines.push("");
 lines.push(`## 与项目的契合`);
+// G8 事实审计（PRD-097/T3）：「高度相关」只在有档案支撑时才断言，
+// 无支撑时降为诚实表述（不无条件套话）。
+const fitSupported = support.length > 0;
 lines.push(
-`${opp.org}在${kwText}方向的积累与我的研究经历高度相关` +
-`${opp.region? `（${opp.region}）`: ""}。` +
-`我希望在博士阶段继续深入该方向。`,
+	fitSupported
+		? `${opp.org}在${kwText}方向的积累与我的研究经历高度相关（依据：${support[0]}）` +
+			`${opp.region? `（${opp.region}）`: ""}。我希望在博士阶段继续深入该方向。`
+		: `我希望在${opp.org}的该方向继续深入${kwText}研究；` +
+			`我在这一方向的直接积累还有限，将在「待人工补充」中如实说明衔接计划。`,
 );
 lines.push("");
 lines.push(`## 待人工补充`);
@@ -234,28 +239,67 @@ return withMarker(lines.join("\n"));
 * 避免草稿里带着真实联系方式被误发。
 */
 export function draftEmail(opp: OpportunityInput, profile: UserProfile): string {
-const name = profile.name?? PLACEHOLDER("姓名");
-const mentor = (opp.mentors?? [])[0];
-const greeting = mentor? `尊敬的${mentor}教授`: `尊敬的招生老师`;
-const edu = profile.education.length > 0? profile.education[0]: PLACEHOLDER("教育背景");
-const kws = opp.keywords?? [];
-const kwText = kws.length > 0? kws.slice(0, 3).join("、"): PLACEHOLDER("研究方向");
+	const name = profile.name?? PLACEHOLDER("姓名");
+	const mentor = (opp.mentors?? [])[0];
+	const greeting = mentor? `尊敬的${mentor}教授`: `尊敬的招生老师`;
+	const edu = profile.education.length > 0? profile.education[0]: PLACEHOLDER("教育背景");
+	const kws = opp.keywords?? [];
+	const kwText = kws.length > 0? kws.slice(0, 3).join("、"): PLACEHOLDER("研究方向");
+	// G8：兴趣与团队方向的「契合」只在有档案支撑时断言。
+	const fitSupported = supportingLines(opp, profile).length > 0;
 
-const lines: string[] = [];
-lines.push(`# 套磁信草稿：${opp.org}${mentor? ` / ${mentor}`: ""}`, "");
-lines.push(`**主题**：申请意向咨询：${opp.title}（${name}）`, "");
-lines.push(`${greeting}：`, "");
-lines.push(
-`您好！我叫${name}，${edu}。` +
-`我关注到${opp.org}的${opp.title}，` +
-`我的研究兴趣在${kwText}方向，与您的团队方向契合，` +
-`想咨询该项目是否还在招生，以及您对申请者的建议。`,
-);
+	const lines: string[] = [];
+	lines.push(`# 套磁信草稿：${opp.org}${mentor? ` / ${mentor}`: ""}`, "");
+	lines.push(`**主题**：申请意向咨询：${opp.title}（${name}）`, "");
+	lines.push(`${greeting}：`, "");
+	lines.push(
+		`您好！我叫${name}，${edu}。` +
+		`我关注到${opp.org}的${opp.title}，` +
+		`我的研究兴趣在${kwText}方向${fitSupported? "，与您的团队方向契合": ""}，` +
+		`想咨询该项目是否还在招生，以及您对申请者的建议。`,
+	);
 lines.push("");
 lines.push(`附件是我的简历，方便时请查阅。期待您的回复，占用您时间非常感谢！`, "");
 lines.push(`---`, "");
 lines.push(`${name}`, `[联系方式]`, `[个人主页/LinkedIn（如有）]`);
 return withMarker(lines.join("\n"));
+}
+
+/**
+* G8 事实审计（PRD-097/T3 第二批）：对（终稿前）草稿正文做确定性断言审计。
+*
+* 规则：含强断言语（造诣/深厚/高度相关/契合/丰富经验/深入理解）的句子，
+* 必须同时含有档案语料（教育/经历/技能/兴趣）或机会关键词中的至少一个
+* 支撑词——否则该句列为无据断言，交人工（删或补据）。
+* 这是模板断言条件化（draftPs/draftEmail）之外的第二道审计回路，
+* 覆盖 Ollama 润色与人工改写后的自由文本。
+*/
+const ASSERTIVE_RE =
+	/(造诣|深厚|高度相关|契合|丰富经验|深入理解|深厚积累)/;
+
+export function auditDraft(
+	content: string,
+	profile: UserProfile,
+	opp: OpportunityInput,
+): string[] {
+	const corpus = profileCorpus(profile);
+	const kws = opp.keywords?? [];
+	const sentences = content
+		.split(/(?<=[。！？!?])/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const unsupported: string[] = [];
+	for (const s of sentences) {
+		if (!ASSERTIVE_RE.test(s)) continue;
+		const supported =
+			corpus.some((line) => {
+				// 句中出现档案条目的实质片段（≥2 字符关键词命中）即算支撑
+				const tokens = line.split(/[，、；;（）()\s]/).filter((t) => t.length >= 2);
+				return tokens.some((t) => s.includes(t));
+			}) || kws.some((kw) => kw.length >= 2 && s.includes(kw));
+		if (!supported) unsupported.push(s);
+	}
+	return unsupported;
 }
 
 /**

@@ -20,6 +20,8 @@ import {
   draftCv,
   draftPs,
   draftEmail,
+  AI_DRAFT_MARKER,
+  auditDraft,
   type DraftKind,
   type DraftStore,
   type Draft,
@@ -29,6 +31,12 @@ import {
   type GapItem as DrafterGapItem,
   type GapDimension as DrafterGapDimension,
 } from "./drafter.ts";
+import {
+  reviewDraft,
+  applyReview,
+  renderReview,
+  ReviewUnavailable,
+} from "./reviewer.ts";
 import {
   generateQuestions,
   INTERVIEW_CATEGORY_LABELS,
@@ -466,6 +474,86 @@ export function cmdDraft(
   return { draft, text: lines.join("\n") };
 }
 
+// ── check：草稿自检（PRD-097/T3 G11，检查不可跳过——发前必过一遍） ──
+
+export type DraftCheckResult = {
+  /** `[待填写` 残留数（最可能真实发生的交付事故）。 */
+  placeholders: number;
+  /** 正文字符数（不含标注块）。 */
+  chars: number;
+  /** AI 标注在位。 */
+  markerOk: boolean;
+  /** 占位符清零且标注在位才算过。 */
+  pass: boolean;
+  text: string;
+};
+
+export function cmdDraftCheck(
+  store: DraftStore,
+  kind: DraftKind,
+  opportunityId: string,
+): DraftCheckResult {
+  const draft = store.get(kind, opportunityId);
+  if (!draft) throw new Error(`无草稿：${kind} / ${opportunityId}（先 brain27 draft 生成）`);
+  const placeholders = (draft.content.match(/\[待填写/g) ?? []).length;
+  const markerOk = draft.content.includes(AI_DRAFT_MARKER);
+  const pass = placeholders === 0 && markerOk;
+  const lines = [
+    `草稿自检：${draft.id}（v${draft.version}）`,
+    `- 占位符残留：${placeholders} 处${placeholders > 0 ? "——发前必须清零" : " ✓"}`,
+    `- AI 标注：${markerOk ? "在位 ✓" : "缺失 ✗（不得去掉标注）"}`,
+    `- 篇幅：${draft.content.length} 字符`,
+    pass ? "结论：可进入人工改写。" : "结论：未过——清掉占位符/补回标注后再查一次。",
+  ];
+  return { placeholders, chars: draft.content.length, markerOk, pass, text: lines.join("\n") };
+}
+
+// ── review：评审回路（PRD-097/T3 G12+G13，本地 Ollama 独立角色评审） ──
+
+export type ReviewCommandResult = {
+  /** 机械应用后保存的新版本；无合法 edits 时为 null（原文不动）。 */
+  newDraft: Draft | null;
+  text: string;
+};
+
+export async function cmdReview(
+  cache: OpportunityCache,
+  profile: CliProfile,
+  store: DraftStore,
+  kind: DraftKind,
+  opportunityId: string,
+  client: Parameters<typeof reviewDraft>[2],
+): Promise<ReviewCommandResult> {
+  const draft = store.get(kind, opportunityId);
+  if (!draft) throw new Error(`无草稿：${kind} / ${opportunityId}`);
+  const opp = findOpportunity(cache, opportunityId);
+  const report = await reviewDraft(
+    draft,
+    {
+      profile: toDrafterProfile(profile),
+      opp: {
+        id: opp.id,
+        title: opp.title,
+        org: opp.org ?? "未知机构",
+        keywords: opp.keywords,
+      },
+    },
+    client,
+  );
+  let newDraft: Draft | null = null;
+  if (report.edits.length > 0) {
+    // G13：机械替换 → 存为新版本（旧版保留可回退；用不用新版由人决定）。
+    newDraft = store.save(kind, opportunityId, applyReview(draft.content, report.edits));
+  }
+  // 附 G8 审计结果（对原稿跑一遍确定性审计，与模型评审互相印证）。
+  const unsupported = auditDraft(draft.content, toDrafterProfile(profile), toDrafterOpportunity(opp));
+  const auditNote =
+    unsupported.length > 0
+      ? `\nG8 确定性审计另点名 ${unsupported.length} 句无据断言（逐句核对后删或补据）。`
+      : "\nG8 确定性审计：未发现无据断言。";
+  return { newDraft, text: renderReview(report, newDraft) + auditNote };
+}
+
 // ── interview：T4（v0.1 非交互，只出题） ──
 
 export type InterviewCommandResult = {
@@ -578,6 +666,11 @@ export const HELP_TEXT = `brain27 —— 本地申请助手（PRD-080）
   brain27 draft <cv|ps|email> <opportunity-id> [--profile <path>] [--cache <path>]
       T3 草稿生成（本地存档、版本化；草稿带 AI 标注，需人工改写；
       低分/高缺口先出警告——G4；硬门 FAIL 拒绝——G2）
+  brain27 check <cv|ps|email> <opportunity-id> [--db <path>]
+      草稿自检（PRD-097 G11）：占位符残留/标注在位/篇幅——检查不可跳过，发前必过
+  brain27 review <cv|ps|email> <opportunity-id> [--profile <path>] [--cache <path>] [--db <path>]
+      评审回路（PRD-097 G12/G13）：本地 Ollama 独立角色评审 + 结构化协议
+      （合法 edits 机械存为新版本，旧版保留；模型不可用则如实跳过）
   brain27 interview <opportunity-id> [--profile <path>] [--cache <path>]
       T4 面试问题集（v0.1 非交互版；交互式模拟是后续事项）
   brain27 org show <机构名> | org save <机构名> <笔记文本>
@@ -642,8 +735,9 @@ export async function runOrgCommand(positional: string[]): Promise<number> {
 }
 
 export type ParsedArgs = {
-  // PRD-175/T3（trend #877）追加 "approvals"；PRD-097/T3 第二批追加 "rank"/"org"（G5/G7）。
-  command: "pull" | "rank" | "match" | "draft" | "interview" | "org" | "status" | "approvals" | "help";
+  // PRD-175/T3（trend #877）追加 "approvals"；PRD-097/T3 第二批追加
+  // "rank"/"org"（G5/G7）与 "check"/"review"（G11/G12+G13）。
+  command: "pull" | "rank" | "match" | "draft" | "check" | "review" | "interview" | "org" | "status" | "approvals" | "help";
   positional: string[];
   flags: Record<string, string | boolean>;
 };
@@ -656,7 +750,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const rest = [...argv];
   if (rest.length > 0 && !rest[0].startsWith("-")) {
     const c = rest.shift() as string;
-    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "interview" || c === "org" || c === "status" || c === "approvals") {
+    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "check" || c === "review" || c === "interview" || c === "org" || c === "status" || c === "approvals") {
       command = c;
     } else {
       return { command: "help", positional: [], flags: {} };
@@ -735,6 +829,18 @@ export async function main(argv: string[]): Promise<number> {
   if (parsed.command === "org") {
     return runOrgCommand(parsed.positional);
   }
+  // PRD-097/T3 G11：check 只依赖本地 SQLite 草稿库（--db），先于档案分派。
+  if (parsed.command === "check") {
+    const [kind, id] = parsed.positional;
+    if (!kind || !id) throw new Error("check 用法：brain27 check <cv|ps|email> <opportunity-id>");
+    const { createSqliteDraftStore } = await import("./sqlite-store.ts");
+    const store = createSqliteDraftStore();
+    try {
+      const r = cmdDraftCheck(store, kind as DraftKind, id);
+      console.log(r.text);
+      return r.pass ? 0 : 1;
+    } finally { store.close(); }
+  }
 
   try {
     if (parsed.command === "pull") {
@@ -799,6 +905,25 @@ export async function main(argv: string[]): Promise<number> {
       try {
         console.log(cmdDraft(cache, profile, store, kind, id).text);
         return 0;
+      } finally { store.close(); }
+    }
+    if (parsed.command === "review") {
+      const [kind, id] = parsed.positional;
+      if (!kind || !id) throw new Error("review 用法：brain27 review <cv|ps|email> <opportunity-id>");
+      const { createSqliteDraftStore } = await import("./sqlite-store.ts");
+      const { createOllamaClient } = await import("./ollama.ts");
+      const store = createSqliteDraftStore();
+      try {
+        const client = createOllamaClient();
+        const r = await cmdReview(cache, profile, store, kind as DraftKind, id, client);
+        console.log(r.text);
+        return 0;
+      } catch (err) {
+        if (err instanceof ReviewUnavailable) {
+          console.log(err.message);
+          return 0; // 如实跳过不算失败
+        }
+        throw err;
       } finally { store.close(); }
     }
     console.log(HELP_TEXT);

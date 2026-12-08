@@ -224,13 +224,13 @@ test("验收2/5 · 数据主权：三模块源码零网络调用、零磁盘写"
 });
 
 test("验收3/5 · AI 草稿标注强制 + 无发送能力", () => {
-  // 白名单检查：drafter 只导出 5 项，无发送语义
+  // 白名单检查：drafter 导出面封闭（PRD-097/T3 G8 增 auditDraft 纯审计函数），无发送语义
   const exported = Object.keys(drafterNs).filter((k) => !k.startsWith("_"));
   console.log(`  drafter 导出：${exported.join(", ")}`);
   assert.deepEqual(
     [...exported].sort(),
-    ["AI_DRAFT_MARKER", "createDraftStore", "draftCv", "draftEmail", "draftPs"].sort(),
-    "drafter 导出白名单固定为 5 项，无发送语义函数",
+    ["AI_DRAFT_MARKER", "auditDraft", "createDraftStore", "draftCv", "draftEmail", "draftPs"].sort(),
+    "drafter 导出白名单固定为 6 项（含 G8 auditDraft），无发送语义函数",
   );
   const email = draftEmail(OXFORD_RA, DRAFTER_PROFILE);
   assert.ok(email.includes(AI_DRAFT_MARKER), "套磁信带 AI 标注");

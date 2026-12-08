@@ -111,8 +111,10 @@ test("T3-7 · 无发送能力：模块不导出任何发送语义的函数", () 
     assert.doesNotMatch(n, /send|deliver|dispatch|submit/i, `send-like export: ${n}`);
   }
   // 允许的导出白名单（值导出；类型在运行时不存在）
+  // PRD-097/T3 G8：auditDraft 为纯审计函数（无发送语义）加入白名单。
   const allowed = new Set([
     "AI_DRAFT_MARKER",
+    "auditDraft",
     "createDraftStore",
     "draftCv",
     "draftEmail",
