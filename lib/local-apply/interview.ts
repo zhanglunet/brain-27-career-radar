@@ -47,6 +47,19 @@ export type LocalProfile = {
   researchInterests: string[];
   skills: string[];
   experience: string[];
+  /**
+   * STAR 例子库（PRD-097/T3 G15）：按申博研究经历自研的四段结构
+   * （不搬社招 STAR 文本）。问题生成时按关键词映射到具体题目。
+   */
+  starExamples?: StarExample[];
+};
+
+export type StarExample = {
+  title: string;
+  situation: string;
+  task: string;
+  action: string;
+  result: string;
 };
 
 /** 缺口项：维度与 T2（三维度权重 0.5/0.3/0.2）对齐 */
@@ -182,6 +195,7 @@ function gapFollowupQuestions(gaps: GapItem[]): InterviewQuestion[] {
 /**
  * 生成针对性问题集：三类必齐（研究方向深挖 / 动机 / 短板追问），
  * 顺序固定：先深挖、再动机、最后短板追问（由浅入深，符合真实面试节奏）。
+ * G15：档案有 STAR 例子库时，把与题目相关的具体例子映射进回答思路。
  */
 export function generateQuestions(
   opp: LocalOpportunity,
@@ -204,7 +218,128 @@ export function generateQuestions(
             suggestedAngle: "选一个真实的弱项，讲清楚它为什么弱、你正在做什么来补。",
           },
         ];
+  // G15：STAR 例子映射——按题目文本与例子标题/内容的关键词交叠挂载
+  //（只做映射提示，不代写答案；无例子不硬造）。
+  const stars = profile.starExamples ?? [];
+  if (stars.length > 0) {
+    const kwPool = [...(opp.keywords ?? []), ...profile.researchInterests];
+    const mapped = [...depth, ...motivation, ...followupsFinal].map((q) => {
+      const rel = stars.find((s) => {
+        const text = `${s.title}${s.situation}${s.action}`;
+        return (
+          kwPool.some((k) => k.length >= 2 && text.includes(k)) ||
+          text.includes(q.question.slice(0, 6))
+        );
+      });
+      if (!rel) return q;
+      return {
+        ...q,
+        suggestedAngle: `${q.suggestedAngle} 可用例子：「${rel.title}」（情境/任务/行动/结果四段已在档案，按 STAR 展开）`,
+      };
+    });
+    return mapped;
+  }
   return [...depth, ...motivation, ...followupsFinal];
+}
+
+// ── G16：mock 接线（规则追问 + 非交互批跑形态） ──
+
+/** 过短回答的规则追问（v0.1：篇幅启发式；追问内容按申博面试口径自研）。 */
+export function mockFollowUp(answer: string): string | null {
+  if (answerLength(answer) >= 30) return null;
+  return "追问：请具体到「方法是什么、你亲手做了哪部分、结果如何」三点，再答一遍（30 字以内说不清一项研究工作）。";
+}
+
+/**
+ * G16 非交互批跑形态：给定答案序列依次作答并完成复盘
+ * （交互式 CLI 用 readline 逐步走同一状态机；本函数同时是测试与
+ * `brain27 mock <id> --answers` 的实现）。
+ */
+export function runMockWithAnswers(
+  opp: LocalOpportunity,
+  profile: LocalProfile,
+  gaps: GapItem[],
+  answers: string[],
+  now: () => Date = () => new Date(),
+): { session: MockSession; review: ReviewPoint[]; followUps: { index: number; text: string }[]; text: string } {
+  const questions = generateQuestions(opp, profile, gaps);
+  let session = startMockSession(opp, questions, now);
+  const followUps: { index: number; text: string }[] = [];
+  answers.forEach((answer, i) => {
+    if (i >= questions.length) return;
+    session = answerQuestion(session, i, answer);
+    const fu = mockFollowUp(answer);
+    if (fu) followUps.push({ index: i, text: fu });
+  });
+  const { session: done, review } = completeSession(session, now);
+  const lines: string[] = [`模拟面试（${opp.title}）：${questions.length} 题，作答 ${done.answers.length} 题`];
+  done.questions.forEach((q, i) => {
+    const a = done.answers.find((x) => x.questionIndex === i);
+    lines.push(`[Q${i + 1}] ${q.question}`);
+    if (a) lines.push(`  答：${a.answer.slice(0, 60)}${a.answer.length > 60 ? "…" : ""}`);
+  });
+  for (const fu of followUps) lines.push(`  ⚠ ${fu.text}`);
+  lines.push("## 复盘");
+  for (const p of review) lines.push(`  [${p.kind === "strength" ? "✓" : p.kind === "gap" ? "✗" : "·"}] ${p.text}`);
+  return { session: done, review, followUps, text: lines.join("\n") };
+}
+
+// ── G17：语义复盘（本地模型点评；启发式 generateReview 保留为离线降级） ──
+
+/** 语义复盘注入的本地模型 client（形状与 reviewer.ts ReviewClient 一致）。 */
+export type SemanticClient = {
+  checkAvailability(): Promise<{ available: boolean; models: string[] }>;
+  generate(prompt: string, system?: string): Promise<string>;
+};
+
+const SEMANTIC_SYSTEM =
+  "你是博士面试教练，只输出 JSON，不输出解释性文字。";
+
+/**
+ * G17：对照题目 intent 与回答思路做语义点评（篇幅之外看内容）。
+ * 协议：{"points": [{"kind": "strength|gap|suggestion", "text": "..."}]}；
+ * 解析失败抛 ReviewProtocolError（零点评显形）；模型不可用抛
+ * ReviewUnavailable（调用方回退启发式 generateReview 并如实标注）。
+ */
+export async function semanticReviewPoints(
+  session: MockSession,
+  client: SemanticClient,
+): Promise<ReviewPoint[]> {
+  const { ReviewProtocolError, ReviewUnavailable } = await import("./reviewer.ts");
+  const avail = await client.checkAvailability();
+  if (!avail.available) throw new ReviewUnavailable("Ollama 未启动");
+  const qa = session.questions
+    .map((q, i) => {
+      const a = session.answers.find((x) => x.questionIndex === i);
+      return a ? `题：${q.question}\n考察：${q.intent}\n思路：${q.suggestedAngle}\n答：${a.answer}` : null;
+    })
+    .filter((x): x is string => x !== null);
+  if (qa.length === 0) return [];
+  const prompt = [
+    "请逐题点评以下博士面试问答：做对了什么、缺什么、怎么补。",
+    ...qa,
+    '请只输出一行 JSON：{"points": [{"kind": "strength|gap|suggestion", "text": "一句话点评（注明第几题）"}]}',
+  ].join("\n\n");
+  const raw = await client.generate(prompt, SEMANTIC_SYSTEM);
+  const m = raw.match(/\{[\s\S]*\}/);
+  if (!m) throw new ReviewProtocolError("语义复盘输出无 JSON");
+  let obj: { points?: unknown };
+  try {
+    obj = JSON.parse(m[0]) as { points?: unknown };
+  } catch (e) {
+    throw new ReviewProtocolError(`语义复盘 JSON 解析失败：${(e as Error).message}`);
+  }
+  const out: ReviewPoint[] = [];
+  if (Array.isArray(obj.points)) {
+    for (const p of obj.points) {
+      if (typeof p !== "object" || p === null) continue;
+      const rec = p as Record<string, unknown>;
+      if (typeof rec["text"] !== "string") continue;
+      const kind = rec["kind"] === "gap" ? "gap" : rec["kind"] === "suggestion" ? "suggestion" : "strength";
+      out.push({ kind, text: rec["text"] });
+    }
+  }
+  return out;
 }
 
 // ── 模拟轮次（本地状态机） ──

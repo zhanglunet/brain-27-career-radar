@@ -40,6 +40,12 @@ import {
 import {
   generateQuestions,
   INTERVIEW_CATEGORY_LABELS,
+  startMockSession,
+  answerQuestion,
+  completeSession,
+  mockFollowUp,
+  runMockWithAnswers,
+  semanticReviewPoints,
   type LocalOpportunity as InterviewOpportunity,
   type LocalProfile as InterviewProfile,
   type GapItem as InterviewGapItem,
@@ -566,6 +572,7 @@ export function cmdInterview(
   profile: CliProfile,
   opportunityId: string,
   now: Date = new Date(),
+  store?: DraftStore,
 ): InterviewCommandResult {
   const opp = findOpportunity(cache, opportunityId);
   // 先跑 T2 拿缺口，再喂给 T4（链式调用）。
@@ -578,9 +585,19 @@ export function cmdInterview(
   );
   const lines: string[] = [];
   lines.push(
-    `面试准备：${opp.title} / ${opp.org ?? "未知机构"}（${questions.length} 题，非交互版；交互式模拟是后续事项）`,
+    `面试准备：${opp.title} / ${opp.org ?? "未知机构"}（${questions.length} 题，v0.1 非交互版；交互模拟见 brain27 mock）`,
   );
   lines.push(guardText(matchResult));
+  // G14 一致性简报：备面从已写材料出发——T3 写的 PS 说了什么，这里必须知道。
+  const drafts = store ? store.list(opportunityId) : [];
+  if (drafts.length > 0) {
+    lines.push("## 一致性简报（面试间说的不能超出纸面写的；超出部分先补进材料）");
+    for (const d of drafts) {
+      const kindLabel = d.kind === "cv" ? "简历建议" : d.kind === "ps" ? "个人陈述" : "套磁信";
+      const body = d.content.replace(/^>.*$/gm, "").replace(/\s+/g, " ").trim();
+      lines.push(`- ${d.id}（${kindLabel}）：${body.slice(0, 80)}${body.length > 80 ? "…" : ""}`);
+    }
+  }
   let n = 0;
   for (const q of questions) {
     n += 1;
@@ -736,8 +753,8 @@ export async function runOrgCommand(positional: string[]): Promise<number> {
 
 export type ParsedArgs = {
   // PRD-175/T3（trend #877）追加 "approvals"；PRD-097/T3 第二批追加
-  // "rank"/"org"（G5/G7）与 "check"/"review"（G11/G12+G13）。
-  command: "pull" | "rank" | "match" | "draft" | "check" | "review" | "interview" | "org" | "status" | "approvals" | "help";
+  // "rank"/"org"（G5/G7）、"check"/"review"（G11/G12+G13）与 "mock"（G16/G17）。
+  command: "pull" | "rank" | "match" | "draft" | "check" | "review" | "interview" | "mock" | "org" | "status" | "approvals" | "help";
   positional: string[];
   flags: Record<string, string | boolean>;
 };
@@ -750,7 +767,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const rest = [...argv];
   if (rest.length > 0 && !rest[0].startsWith("-")) {
     const c = rest.shift() as string;
-    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "check" || c === "review" || c === "interview" || c === "org" || c === "status" || c === "approvals") {
+    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "check" || c === "review" || c === "interview" || c === "mock" || c === "org" || c === "status" || c === "approvals") {
       command = c;
     } else {
       return { command: "help", positional: [], flags: {} };
@@ -887,7 +904,71 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (parsed.command === "interview") {
-      console.log(cmdInterview(cache, profile, opportunityId).text);
+      // G14：备面时带上已写材料（本地 SQLite 草稿库）出一致性简报。
+      // 简报是增强项：库开不了（如 BRAIN27_HOME 被占位文件挡住）就静默
+      // 降级为无简报——interview 不因存储失败而失败（写路径才显式失败，
+      // 见 tests/local-apply-safety.test.mjs 的口径）。
+      const { createSqliteDraftStore } = await import("./sqlite-store.ts");
+      let store: ReturnType<typeof createSqliteDraftStore> | undefined;
+      try {
+        store = createSqliteDraftStore();
+      } catch {
+        store = undefined;
+      }
+      try {
+        console.log(cmdInterview(cache, profile, opportunityId, new Date(), store).text);
+        return 0;
+      } finally { store?.close(); }
+    }
+    if (parsed.command === "mock") {
+      // G16/G17：模拟面试。--answers "答1;答2;…" 为非交互批跑形态；
+      // 无 --answers 走 readline 交互；复盘优先语义版（本地模型可用时），
+      // 不可用回退启发式并如实标注。
+      const opp = findOpportunity(cache, opportunityId);
+      const matchResult = matchOpportunity(opp, profile);
+      const gaps = adaptGaps(matchResult.gaps).interview;
+      const iOpp = toInterviewOpportunity(opp);
+      const iProfile = toInterviewProfile(profile);
+      const answersRaw = flagString(parsed.flags, "answers");
+      let run: ReturnType<typeof runMockWithAnswers>;
+      if (answersRaw !== undefined) {
+        const answers = answersRaw.split(/;\s*/).filter(Boolean);
+        run = runMockWithAnswers(iOpp, iProfile, gaps, answers);
+      } else {
+        const { createInterface } = await import("node:readline/promises");
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        const questions = generateQuestions(iOpp, iProfile, gaps);
+        let session = startMockSession(iOpp, questions);
+        try {
+          for (let i = 0; i < questions.length; i += 1) {
+            const label = INTERVIEW_CATEGORY_LABELS[questions[i].category] ?? questions[i].category;
+            const answer = await rl.question(`[Q${i + 1}·${label}] ${questions[i].question}\n> `);
+            session = answerQuestion(session, i, answer);
+            const fu = mockFollowUp(answer);
+            if (fu) console.log(`  ⚠ ${fu}`);
+          }
+        } finally {
+          rl.close();
+        }
+        const { session: done, review } = completeSession(session);
+        const lines = [`模拟面试（${opp.title}）：${done.questions.length} 题，作答 ${done.answers.length} 题`, "## 复盘"];
+        for (const p of review) lines.push(`  [${p.kind === "strength" ? "✓" : p.kind === "gap" ? "✗" : "·"}] ${p.text}`);
+        run = { session: done, review, followUps: [], text: lines.join("\n") };
+      }
+      console.log(run.text);
+      // G17 语义复盘（best-effort：不可用回退启发式已在上面的复盘里）。
+      if (run.session.answers.length > 0) {
+        try {
+          const { createOllamaClient } = await import("./ollama.ts");
+          const pts = await semanticReviewPoints(run.session, createOllamaClient());
+          if (pts.length > 0) {
+            console.log("## 语义复盘（本地模型点评）");
+            for (const p of pts) console.log(`  [${p.kind === "strength" ? "✓" : p.kind === "gap" ? "✗" : "·"}] ${p.text}`);
+          }
+        } catch {
+          console.log("## 语义复盘：本地模型不可用，以上为启发式复盘（篇幅口径；内容语义点评待模型可用时补跑）");
+        }
+      }
       return 0;
     }
     if (parsed.command === "draft") {
