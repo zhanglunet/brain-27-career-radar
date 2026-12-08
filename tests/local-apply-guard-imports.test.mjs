@@ -30,8 +30,8 @@ function walkTs(dir) {
 const files = walkTs(libDir);
 const rel = (p) => p.slice(libDir.length + 1);
 
-/** 唯一豁免：ollama.ts（本地模型出口，loopback 断言另测）。 */
-const NET_EXEMPT = new Set(['ollama.ts']);
+/** 网络豁免（封闭）：ollama.ts（本地模型出口）与 cloud-pull.ts（G20 白名单只读拉取）。 */
+const NET_EXEMPT = new Set(['ollama.ts', 'cloud-pull.ts']);
 
 const NET_PATTERNS = [
   /\bfetch\s*\(/,
@@ -55,4 +55,21 @@ test('G23: ollama.ts 是唯一模型出口且强制 loopback', () => {
   const src = readFileSync(join(libDir, 'ollama.ts'), 'utf-8');
   assert.match(src, /export function assertLoopback/);
   assert.match(src, /DEFAULT_OLLAMA_HOST = "http:\/\/127\.0\.0\.1:/);
+});
+
+test('G23: cloud-pull.ts 网络面受限（G20）——单端点白名单 + GET 字面量 + 参数键封闭', () => {
+  const src = readFileSync(join(libDir, 'cloud-pull.ts'), 'utf-8');
+  // 端点唯一且为白名单只读 API（改端点必须同步本守卫）
+  assert.match(src, /export const CLOUD_API_BASE = "https:\/\/radar\.openagent\.hk";/);
+  // 只出现这一个主机字面量
+  const hosts = src.match(/https:\/\/[a-z0-9.\-]+/g) ?? [];
+  assert.deepEqual([...new Set(hosts)], ['https://radar.openagent.hk']);
+  // 请求方法只有 GET 字面量（无 POST/PUT）
+  assert.match(src, /method: "GET"/);
+  assert.doesNotMatch(src, /method: "(POST|PUT|DELETE|PATCH)"/);
+  // 白名单参数键（公开搜索维度；个人字段一律不得入参）
+  assert.match(src, /\["q", "region", "kind", "page"\]/);
+  for (const personal of ['degree', 'profile', 'skills', 'experience', 'name']) {
+    assert.ok(!src.includes(`params.set("${personal}"`), `cloud-pull 出现个人字段参数 ${personal}`);
+  }
 });

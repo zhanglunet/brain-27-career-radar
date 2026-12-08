@@ -666,6 +666,197 @@ export function cmdStatus(
   };
 }
 
+// ── app：申请状态跟踪 + 归档（PRD-097/T3 第二批 G18+G21） ──
+
+/** G24：档案问答 → CliProfile（校验必填与枚举；setup 与 --json 导入共用）。 */
+export function buildProfileFromAnswers(
+  answers: Record<string, string>,
+): CliProfile {
+  const degree = (answers.degree ?? "").trim();
+  if (!degree) throw new Error("degree 必填（当前学历，如「实验心理学硕士」）");
+  const list = (v: string | undefined): string[] =>
+    (v ?? "").split(/[,;，；]/).map((s) => s.trim()).filter(Boolean);
+  const researchInterests = list(answers.researchInterests);
+  if (researchInterests.length === 0) {
+    throw new Error("researchInterests 必填（逗号/分号分隔，至少一个方向）");
+  }
+  const profile: CliProfile = {
+    degree,
+    researchInterests,
+    skills: list(answers.skills),
+  };
+  const name = (answers.name ?? "").trim();
+  if (name) profile.name = name;
+  const mentors = list(answers.mentorsOfInterest);
+  if (mentors.length > 0) profile.mentorsOfInterest = mentors;
+  const regions = list(answers.targetRegions);
+  if (regions.length > 0) profile.targetRegions = regions as CliProfile["targetRegions"];
+  const experience = list(answers.experience);
+  if (experience.length > 0) profile.experience = experience;
+  const fundingNeed = (answers.fundingNeed ?? "").trim();
+  if (fundingNeed) {
+    if (fundingNeed !== "full" && fundingNeed !== "partial" && fundingNeed !== "any") {
+      throw new Error("fundingNeed 只能是 full/partial/any");
+    }
+    profile.fundingNeed = fundingNeed;
+  }
+  const scores: { ielts?: number; toefl?: number; gre?: number } = {};
+  for (const key of ["ielts", "toefl", "gre"] as const) {
+    const raw = (answers[key] ?? "").trim();
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isNaN(n) || n <= 0) throw new Error(`${key} 须为正数`);
+      scores[key] = n;
+    }
+  }
+  if (Object.keys(scores).length > 0) profile.languageScores = scores;
+  const traj = (answers.careerTrajectory ?? "").trim();
+  if (traj) profile.careerTrajectory = traj;
+  return profile;
+}
+
+/** `app` 命令族（状态跟踪 + 归档；只依赖本地 SQLite/--db 与公开缓存）。 */
+export async function runAppCommand(
+  positional: string[],
+  flags: Record<string, string | boolean>,
+  defaults: { cache: string },
+): Promise<number> {
+  const {
+    createApplicationStore,
+    APPLICATION_STATUSES,
+    APPLICATION_STATUS_LABELS,
+  } = await import("./applications.ts");
+  const { createSqliteDraftStore } = await import("./sqlite-store.ts");
+  const [sub, id, status] = positional;
+  const appStore = createApplicationStore();
+  try {
+    if (sub === "list") {
+      const rows = appStore.list();
+      if (rows.length === 0) {
+        console.log("暂无申请记录（brain27 app mark <id> <status> 开始跟踪）");
+        return 0;
+      }
+      console.log(`申请跟踪：${rows.length} 条（词表：${APPLICATION_STATUSES.join("/")}；不倒退、终态不覆盖）`);
+      for (const r of rows) {
+        console.log(`- ${r.opportunityId}：${APPLICATION_STATUS_LABELS[r.status]}（更新于 ${r.updatedAt}）`);
+      }
+      return 0;
+    }
+    if (sub === "mark") {
+      if (!id || !status) throw new Error("app mark 用法：brain27 app mark <opportunity-id> <status> [--note 备注]");
+      const note = flagString(flags, "note");
+      const rec = appStore.mark(id, status as never, note);
+      console.log(`已推进：${rec.opportunityId} → ${APPLICATION_STATUS_LABELS[rec.status]}（历史 ${rec.history.length} 步）`);
+      return 0;
+    }
+    if (sub === "show") {
+      if (!id) throw new Error("app show 用法：brain27 app show <opportunity-id>");
+      const rec = appStore.get(id);
+      if (!rec) throw new Error(`无记录：${id}`);
+      console.log(`${rec.opportunityId}：${APPLICATION_STATUS_LABELS[rec.status]}`);
+      for (const e of rec.history) {
+        console.log(`  ${e.at} ${e.status}${e.note ? `（${e.note}）` : ""}`);
+      }
+      const snap = appStore.snapshot(id);
+      if (snap) {
+        console.log(`归档快照（${snap.archivedAt}）：草稿 ${snap.drafts.length} 份 + 机会「${snap.opportunity.title}」快照`);
+      }
+      return 0;
+    }
+    if (sub === "archive") {
+      if (!id) throw new Error("app archive 用法：brain27 app archive <opportunity-id>（冻结当前最新草稿 + 机会快照）");
+      // 机会快照从公开缓存取（只取公开字段）。
+      let opp: { id: string; title: string; body?: string };
+      try {
+        const cacheRaw = await loadJsonFile(defaults.cache);
+        const found = cmdPull(cacheRaw).cached.find((o) => o.id === id);
+        if (!found) throw new Error(`缓存中无此机会：${id}`);
+        opp = { id: found.id, title: found.title, body: found.body };
+      } catch (e) {
+        throw new Error(`归档需要机会快照，读缓存失败：${(e as Error).message}`);
+      }
+      // 冻结各 kind 最新版草稿。
+      const draftStore = createSqliteDraftStore();
+      try {
+        const kinds: DraftKind[] = ["cv", "ps", "email"];
+        const drafts = kinds
+          .map((k) => draftStore.get(k, id))
+          .filter((d): d is Draft => d !== undefined)
+          .map((d) => ({ id: d.id, kind: d.kind, version: d.version, content: d.content }));
+        if (drafts.length === 0) {
+          throw new Error("无草稿可归档（先 brain27 draft 生成并人工定稿）");
+        }
+        const snap = appStore.archive(id, drafts, opp);
+        console.log(`已冻结归档：${snap.drafts.length} 份草稿 + 机会快照（${snap.archivedAt}；一投递一快照，不可重归档）`);
+        return 0;
+      } finally {
+        draftStore.close();
+      }
+    }
+    console.error("app 用法：brain27 app <list|mark|show|archive> [args]");
+    return 1;
+  } finally {
+    appStore.close();
+  }
+}
+
+/** G24：setup 档案建档入口（问答式 or --json 导入；写 0600）。 */
+export async function runSetupCommand(
+  flags: Record<string, string | boolean>,
+  defaultProfilePath: string,
+): Promise<number> {
+  const { writeFile, chmod } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  const { mkdir } = await import("node:fs/promises");
+  const out = flagString(flags, "out") ?? defaultProfilePath;
+  const jsonIn = flagString(flags, "json");
+  const force = flags["force"] === true;
+  let profile: CliProfile;
+  if (jsonIn) {
+    const raw = (await loadJsonFile(jsonIn)) as Record<string, string>;
+    profile = buildProfileFromAnswers(raw);
+  } else {
+    const { createInterface } = await import("node:readline/promises");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const ask = async (q: string): Promise<string> => ((await rl.question(q)) as string).trim();
+    try {
+      console.log("brain27 setup——问答式建档（个人档案只写本机，绝不上云）");
+      const answers: Record<string, string> = {
+        degree: await ask("当前学历（必填，如「实验心理学硕士」）："),
+        researchInterests: await ask("研究兴趣（必填，逗号分隔）："),
+        skills: await ask("技能关键词（逗号分隔，可空）："),
+        name: await ask("姓名（可空，PS/套磁信用）："),
+        fundingNeed: await ask("资助需求 full/partial/any（可空）："),
+        ielts: await ask("雅思成绩（可空）："),
+        toefl: await ask("托福成绩（可空）："),
+        gre: await ask("GRE 成绩（可空）："),
+        careerTrajectory: await ask("五年路径一句话（可空，G3 轨迹契合用）："),
+      };
+      profile = buildProfileFromAnswers(answers);
+    } finally {
+      rl.close();
+    }
+  }
+  const { access } = await import("node:fs/promises");
+  let exists = false;
+  try {
+    await access(out);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (exists && !force) {
+    console.error(`档案已存在：${out}（--force 覆盖；建议先备份）`);
+    return 1;
+  }
+  await mkdir(dirname(out), { recursive: true, mode: 0o700 });
+  await writeFile(out, JSON.stringify(profile, null, 2) + "\n", "utf-8");
+  await chmod(out, 0o600).catch(() => undefined);
+  console.log(`档案已写入（0600）：${out}`);
+  console.log("可选字段（mentorsOfInterest/targetRegions/experience/starExamples）用 --json 导入或手编；见 docs/plans/2026-10-19-local-apply-design.md");
+  return 0;
+}
+
 // ── 参数解析与入口 ──
 
 export const HELP_TEXT = `brain27 —— 本地申请助手（PRD-080）
@@ -675,7 +866,14 @@ export const HELP_TEXT = `brain27 —— 本地申请助手（PRD-080）
 
 用法：
   brain27 pull --input <opportunities.json> [--type <type>] [--region <region>] [--cache <path>]
-      从本地 JSON 载入机会情报到本地缓存（v0.1；云端 MCP/摘要 API 接线是后续事项）
+      从本地 JSON 载入机会情报到本地缓存
+  brain27 pull --cloud "<搜索词>" [--region R] [--kind K] [--pages N] [--cache <path>]
+      云端只读拉取（PRD-097 G20）：白名单 GET 公开机会 API，与本地缓存按 id 合并
+  brain27 setup [--json <answers.json>] [--out <path>] [--force]
+      档案建档向导（PRD-097 G24）：问答式或 JSON 导入；写 0600，绝不上云
+  brain27 app <list|mark|show|archive> [id] [status] [--note t] [--db <path>]
+      申请状态跟踪（PRD-097 G18）：词表封闭、不倒退、终态不覆盖；
+      archive 冻结提交版草稿+机会快照（G21，一投递一快照）
   brain27 rank [--top N] [--profile <path>] [--cache <path>]
       批量分诊（PRD-097 G5）：全缓存一次评估排序出 shortlist；已过期单列不混排
   brain27 match <opportunity-id> [--profile <path>] [--cache <path>]
@@ -753,8 +951,9 @@ export async function runOrgCommand(positional: string[]): Promise<number> {
 
 export type ParsedArgs = {
   // PRD-175/T3（trend #877）追加 "approvals"；PRD-097/T3 第二批追加
-  // "rank"/"org"（G5/G7）、"check"/"review"（G11/G12+G13）与 "mock"（G16/G17）。
-  command: "pull" | "rank" | "match" | "draft" | "check" | "review" | "interview" | "mock" | "org" | "status" | "approvals" | "help";
+  // "rank"/"org"（G5/G7）、"check"/"review"（G11/G12+G13）、"mock"（G16/G17）
+  // 与 "app"/"setup"（G18/G21/G24）。
+  command: "pull" | "rank" | "match" | "draft" | "check" | "review" | "interview" | "mock" | "org" | "app" | "setup" | "status" | "approvals" | "help";
   positional: string[];
   flags: Record<string, string | boolean>;
 };
@@ -767,7 +966,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   const rest = [...argv];
   if (rest.length > 0 && !rest[0].startsWith("-")) {
     const c = rest.shift() as string;
-    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "check" || c === "review" || c === "interview" || c === "mock" || c === "org" || c === "status" || c === "approvals") {
+    if (c === "pull" || c === "rank" || c === "match" || c === "draft" || c === "check" || c === "review" || c === "interview" || c === "mock" || c === "org" || c === "app" || c === "setup" || c === "status" || c === "approvals") {
       command = c;
     } else {
       return { command: "help", positional: [], flags: {} };
@@ -846,6 +1045,14 @@ export async function main(argv: string[]): Promise<number> {
   if (parsed.command === "org") {
     return runOrgCommand(parsed.positional);
   }
+  // PRD-097/T3 G18/G21：app 状态跟踪与归档（本地 SQLite + 公开缓存）。
+  if (parsed.command === "app") {
+    return runAppCommand(parsed.positional, parsed.flags, { cache: cachePath });
+  }
+  // PRD-097/T3 G24：setup 档案建档（问答式；--json 非交互导入）。
+  if (parsed.command === "setup") {
+    return runSetupCommand(parsed.flags, profilePath);
+  }
   // PRD-097/T3 G11：check 只依赖本地 SQLite 草稿库（--db），先于档案分派。
   if (parsed.command === "check") {
     const [kind, id] = parsed.positional;
@@ -861,8 +1068,35 @@ export async function main(argv: string[]): Promise<number> {
 
   try {
     if (parsed.command === "pull") {
+      // G20：--cloud "<query>" 走白名单只读 API 拉公开机会（GET、零个人字段）。
+      const cloudFlag = parsed.flags["cloud"];
+      const cloudQuery = typeof cloudFlag === "string" ? cloudFlag : undefined;
+      if (cloudFlag !== undefined) {
+        const { fetchCloudOpportunities } = await import("./cloud-pull.ts");
+        const pagesRaw = flagString(parsed.flags, "pages");
+        const cloud = await fetchCloudOpportunities({
+          query: cloudQuery || undefined,
+          region: flagString(parsed.flags, "region"),
+          pages: pagesRaw !== undefined ? Number(pagesRaw) || 1 : 1,
+        });
+        // 与既有缓存合并（按 id 去重，云端条目更新本地同 id）。
+        let existing: OpportunityCache = [];
+        try {
+          existing = cmdPull(await loadJsonFile(cachePath)).cached;
+        } catch {
+          existing = []; // 无缓存文件视为空
+        }
+        const byId = new Map(existing.map((o) => [o.id, o]));
+        for (const item of cloud.items) byId.set(item.id, item);
+        const merged = [...byId.values()];
+        await saveJsonFile(cachePath, merged);
+        console.log(
+          `云端拉取：${cloud.items.length} 条（总库 ${cloud.total}，快照 ${cloud.fetchedAt}），合并后缓存 ${merged.length} 条 → ${cachePath}`,
+        );
+        return 0;
+      }
       const inputPath = flagString(parsed.flags, "input");
-      if (!inputPath) throw new Error("pull 需要 --input <opportunities.json>");
+      if (!inputPath) throw new Error("pull 需要 --input <opportunities.json> 或 --cloud \"<搜索词>\"");
       const raw = await loadJsonFile(inputPath);
       const result = cmdPull(raw, {
         type: flagString(parsed.flags, "type"),
