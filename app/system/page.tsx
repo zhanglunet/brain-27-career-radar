@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import styles from "../documentation.module.css";
 import SystemStatus from "./SystemStatus";
+import { SITE_HOST } from "../../lib/site";
 
 export const metadata: Metadata = {
   title: "系统运行说明｜BRAIN / 27",
@@ -49,7 +50,7 @@ export default function SystemPage() {
           <li><span>01</span><div><strong>查看采集日志</strong><br /><small>Cron 每 6 小时运行；普通来源达到 24 小时间隔才检查，重点来源每轮检查。</small></div><span className={`${styles.tag} ${styles.tagPending}`}>持续观察</span></li>
           <li><span>02</span><div><strong>只处理人工审核项</strong><br /><small>页面哈希变化会先自动观察，下一轮稳定后自动结案；新增机会、字段冲突和高风险语义变化仍需人工判断。</small></div><span className={styles.tag}>按需处理</span></li>
           <li><span>03</span><div><strong>完成 P1 七天观察</strong><br /><small>核对 5 个试点来源的抽取准确率、重复率与误报；达到门槛后再为更多来源开发结构化适配器。</small></div><span className={`${styles.tag} ${styles.tagPending}`}>观察中</span></li>
-          <li><span>04</span><div><strong>自定义域名已配置</strong><br /><small>生产入口使用 radar.openagent.hk；workers.dev 地址保留为故障诊断和备用入口。</small></div><span className={styles.tag}>已完成</span></li>
+          <li><span>04</span><div><strong>自定义域名已配置</strong><br /><small>生产入口使用 {SITE_HOST}；workers.dev 地址保留为故障诊断和备用入口。</small></div><span className={styles.tag}>已完成</span></li>
         </ul>
       </section>
 

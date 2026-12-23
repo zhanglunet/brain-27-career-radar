@@ -107,7 +107,7 @@ test('G20: mapCloudOpportunity 白名单映射（枚举外字段丢弃不猜）'
 });
 
 test('G20: 端点恒为白名单只读 API（GET、无个人字段）', async () => {
-  assert.equal(CLOUD_API_BASE, 'https://radar.openagent.hk');
+  assert.equal(CLOUD_API_BASE, 'https://radar.offer.gripe');
   let captured;
   const fakeFetch = async (url, init) => {
     captured = { url: String(url), method: init?.method ?? 'GET' };
@@ -127,7 +127,7 @@ test('G20: 端点恒为白名单只读 API（GET、无个人字段）', async ()
   const { fetchCloudOpportunities } = await import('../lib/local-apply/cloud-pull.ts');
   const r = await fetchCloudOpportunities({ query: '脑机接口', fetchFn: fakeFetch });
   assert.equal(r.items.length, 1);
-  assert.ok(captured.url.startsWith('https://radar.openagent.hk/api/opportunities?'));
+  assert.ok(captured.url.startsWith('https://radar.offer.gripe/api/opportunities?'));
   assert.equal(captured.method, 'GET');
   assert.ok(!captured.url.includes('profile') && !captured.url.includes('degree'));
 });

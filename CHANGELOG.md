@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- 公开雷达生产域名由已过期的 `openagent.hk` 换为 `radar.offer.gripe`；论文接口请求标识不再带旧域名邮箱。
+
 ### Added
 
 - `/conferences` 心理学、脑科学、认知科学与 AI 顶会页面，以及 `/api/conferences` 多维筛选 API。

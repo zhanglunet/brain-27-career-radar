@@ -60,10 +60,10 @@ test('G23: ollama.ts 是唯一模型出口且强制 loopback', () => {
 test('G23: cloud-pull.ts 网络面受限（G20）——单端点白名单 + GET 字面量 + 参数键封闭', () => {
   const src = readFileSync(join(libDir, 'cloud-pull.ts'), 'utf-8');
   // 端点唯一且为白名单只读 API（改端点必须同步本守卫）
-  assert.match(src, /export const CLOUD_API_BASE = "https:\/\/radar\.openagent\.hk";/);
+  assert.match(src, /export const CLOUD_API_BASE = "https:\/\/radar\.offer\.gripe";/);
   // 只出现这一个主机字面量
   const hosts = src.match(/https:\/\/[a-z0-9.\-]+/g) ?? [];
-  assert.deepEqual([...new Set(hosts)], ['https://radar.openagent.hk']);
+  assert.deepEqual([...new Set(hosts)], ['https://radar.offer.gripe']);
   // 请求方法只有 GET 字面量（无 POST/PUT）
   assert.match(src, /method: "GET"/);
   assert.doesNotMatch(src, /method: "(POST|PUT|DELETE|PATCH)"/);
