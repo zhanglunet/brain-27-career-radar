@@ -7,6 +7,13 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_FETCH_ATTEMPTS = 2;
 const RETRY_BASE_DELAY_MS = 1_000;
 const CONCURRENCY = 4;
+// Workers Free allows 50 external subrequests per invocation, and every retry
+// and redirect hop counts. 10 sources leaves about 5 requests for each one.
+// The cron ticks often enough that small batches still cover every due source.
+const CRON_BATCH_SIZE = 10;
+// Sources that keep answering with an HTTP error are only re-checked daily.
+const BACKOFF_AFTER_FAILURES = 10;
+const BACKOFF_INTERVAL_HOURS = 24;
 
 // Browser-like request headers: several career/recruiting pages block obvious
 // bot user agents or require typical browser metadata before serving content.
@@ -83,26 +90,42 @@ export async function monitorSources(
               etag, last_modified, content_hash, final_url, consecutive_failures
        FROM sources
        WHERE enabled = 1
-         ${options.trigger === "cron" ? "AND (last_checked_at IS NULL OR datetime(last_checked_at) <= datetime(?, '-' || check_interval_hours || ' hours'))" : ""}
-       ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id`,
+         ${options.trigger === "cron" ? `AND (last_checked_at IS NULL OR datetime(last_checked_at) <= datetime(?, '-' ||
+           CASE WHEN last_status_code >= 400 AND consecutive_failures >= ${BACKOFF_AFTER_FAILURES}
+                THEN MAX(check_interval_hours, ${BACKOFF_INTERVAL_HOURS}) ELSE check_interval_hours END || ' hours'))` : ""}
+       ORDER BY ${options.trigger === "cron" ? "last_checked_at IS NOT NULL, datetime(last_checked_at)," : ""}
+                CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id
+       ${options.trigger === "cron" ? `LIMIT ${CRON_BATCH_SIZE}` : ""}`,
     );
     const query = await (options.trigger === "cron" ? sourceQuery.bind(startedAt) : sourceQuery).all<SourceRow>();
     const sources = query.results;
+    if (options.trigger === "cron" && sources.length === 0) {
+      // Nothing due: an empty row would hide the last real run on the status page.
+      await db.prepare("DELETE FROM sync_runs WHERE id = ?").bind(runId).run();
+      return { runId, status: "succeeded", checkedCount: 0, changedCount: 0, failedCount: 0 };
+    }
     const results: SourceResult[] = [];
+    let limitReached = false;
 
     for (let offset = 0; offset < sources.length; offset += CONCURRENCY) {
       const batch = sources.slice(offset, offset + CONCURRENCY);
       const batchResults = await Promise.all(
         batch.map((source) => checkSource(db, runId, source, fetcher, now)),
       );
-      results.push(...batchResults);
+      for (const result of batchResults) {
+        if (result) results.push(result);
+        else limitReached = true;
+      }
+      if (limitReached) break;
     }
 
     const changedCount = results.filter((result) => result.changed).length;
     const failed = results.filter((result) => !result.ok);
-    const status = failed.length === 0 ? "succeeded" : failed.length === results.length && results.length > 0 ? "failed" : "partial";
+    const status = limitReached ? "partial" : failed.length === 0 ? "succeeded" : failed.length === results.length && results.length > 0 ? "failed" : "partial";
     const finishedAt = now().toISOString();
-    const errorSummary = failed.slice(0, 10).map((result) => `${result.sourceId}: ${result.error ?? "unknown error"}`).join("\n");
+    const errorLines = failed.slice(0, 10).map((result) => `${result.sourceId}: ${result.error ?? "unknown error"}`);
+    if (limitReached) errorLines.unshift(`subrequest limit reached; ${sources.length - results.length} sources deferred to the next run`);
+    const errorSummary = errorLines.join("\n");
 
     await db.prepare(
       `UPDATE sync_runs
@@ -130,13 +153,14 @@ export async function monitorSources(
   }
 }
 
+// Returns null when the invocation ran out of subrequests before a verdict.
 async function checkSource(
   db: D1Database,
   runId: string,
   source: SourceRow,
   fetcher: typeof fetch,
   now: () => Date,
-): Promise<SourceResult> {
+): Promise<SourceResult | null> {
   const checkedAt = now().toISOString();
   const headers = new Headers(SOURCE_REQUEST_HEADERS);
   if (source.etag) headers.set("If-None-Match", source.etag);
@@ -261,6 +285,12 @@ async function checkSource(
     return { sourceId: source.id, ok: true, changed, statusCode: response.status };
   } catch (error) {
     const message = errorMessage(error);
+    // Our own quota ran out: that says nothing about the source, so leave its
+    // health and last_checked_at untouched and let the next run pick it up.
+    if (isSubrequestLimitError(error)) {
+      console.error(JSON.stringify({ event: "radar.source.deferred", runId, sourceId: source.id, error: message }));
+      return null;
+    }
     const statusCode = error instanceof SourceHttpError ? error.statusCode : null;
     const failures = source.consecutive_failures + 1;
 
@@ -306,6 +336,10 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+function isSubrequestLimitError(error: unknown): boolean {
+  return /too many subrequests/i.test(errorMessage(error));
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -338,7 +372,7 @@ async function fetchSourceWithRetry(
     } catch (error) {
       release();
       lastError = error;
-      if (attempt >= MAX_FETCH_ATTEMPTS) throw error;
+      if (attempt >= MAX_FETCH_ATTEMPTS || isSubrequestLimitError(error)) throw error;
     }
     await sleep(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
   }

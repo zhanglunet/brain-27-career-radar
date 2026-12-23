@@ -23,7 +23,7 @@ export default function SystemPage() {
       </section>
 
       <section className={styles.section}>
-        <div className={styles.sectionHead}><h2>一次更新如何发生</h2><p>Cron 每 6 小时触发一次；普通来源每日检查，重点高校及香港、上海、深圳高校和企业每 6 小时检查。写入采用可追溯记录和去重约束。</p></div>
+        <div className={styles.sectionHead}><h2>一次更新如何发生</h2><p>职业来源每 20 分钟检查一批到期来源；普通来源每日检查，重点高校及香港、上海、深圳高校和企业每 6 小时检查。写入采用可追溯记录和去重约束。</p></div>
         <div className={styles.flow}>
           <div className={styles.flowStep}><b>01 / TRIGGER</b><h3>定时触发</h3><p>Cloudflare Cron 调用 Worker 的 scheduled 处理器。</p></div>
           <div className={styles.flowStep}><b>02 / FETCH</b><h3>检查来源</h3><p>四路并发、12 秒超时、512 KiB 上限，并使用 ETag 与 Last-Modified。</p></div>
@@ -46,7 +46,7 @@ export default function SystemPage() {
       <section className={styles.section}>
         <div className={styles.sectionHead}><h2>你还需要做什么</h2><p>当前生产运行没有阻塞性配置；以下是运行确认与后续产品选择。</p></div>
         <ul className={styles.checklist}>
-          <li><span>01</span><div><strong>查看采集日志</strong><br /><small>Cron 每 6 小时运行；普通来源达到 24 小时间隔才检查，重点来源每轮检查。</small></div><span className={`${styles.tag} ${styles.tagPending}`}>持续观察</span></li>
+          <li><span>01</span><div><strong>查看采集日志</strong><br /><small>Cron 每 20 分钟检查一批到期来源；普通来源达到 24 小时间隔才检查，重点来源每 6 小时检查。</small></div><span className={`${styles.tag} ${styles.tagPending}`}>持续观察</span></li>
           <li><span>02</span><div><strong>只处理人工审核项</strong><br /><small>页面哈希变化会先自动观察，下一轮稳定后自动结案；新增机会、字段冲突和高风险语义变化仍需人工判断。</small></div><span className={styles.tag}>按需处理</span></li>
           <li><span>03</span><div><strong>完成 P1 七天观察</strong><br /><small>核对 5 个试点来源的抽取准确率、重复率与误报；达到门槛后再为更多来源开发结构化适配器。</small></div><span className={`${styles.tag} ${styles.tagPending}`}>观察中</span></li>
           <li><span>04</span><div><strong>自定义域名已配置</strong><br /><small>生产入口使用 radar.openagent.hk；workers.dev 地址保留为故障诊断和备用入口。</small></div><span className={styles.tag}>已完成</span></li>
