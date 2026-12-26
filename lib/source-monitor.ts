@@ -1,5 +1,6 @@
 import { processSourceDocument } from "./p1/pipeline.ts";
 import type { P1PipelineSummary } from "./p1/pipeline.ts";
+import { SITE_ORIGIN } from "./site.ts";
 
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_EXCERPT_CHARS = 1_500;
@@ -8,18 +9,13 @@ const MAX_FETCH_ATTEMPTS = 2;
 const RETRY_BASE_DELAY_MS = 1_000;
 const CONCURRENCY = 4;
 
-// Browser-like request headers: several career/recruiting pages block obvious
-// bot user agents or require typical browser metadata before serving content.
+// Identify ourselves honestly: a fixed product name plus the public site URL.
+// Never add browser-only headers or switch identity after a site refuses us;
+// a refusal is recorded as a failure and the source goes to manual checking.
 const SOURCE_REQUEST_HEADERS: Record<string, string> = {
   Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5",
   "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
-  "User-Agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  "Sec-Fetch-Dest": "document",
-  "Sec-Fetch-Mode": "navigate",
-  "Sec-Fetch-Site": "none",
-  "Sec-Fetch-User": "?1",
-  "Upgrade-Insecure-Requests": "1",
+  "User-Agent": `Brain27CareerRadar/0.13 (+${SITE_ORIGIN}; source-monitor)`,
 };
 
 type SourceRow = {

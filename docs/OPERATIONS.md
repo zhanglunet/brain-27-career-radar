@@ -154,6 +154,7 @@ npx wrangler d1 execute brain-27-career-radar --local \
 ## 故障处理
 
 - 单来源失败：检查 `sources.consecutive_failures`，系统会保留最后可信内容。
+- 来源返回 403：巡检以固定的 `Brain27CareerRadar` 标识访问，不带浏览器专用请求头。网站拒绝时如实记为失败，转人工核对，不得换成浏览器标识重试。
 - 连续三次失败：系统创建 `repeated_failure` 审核项。
 - 内容变化：系统保存新快照并创建 `content_changed` 审核项，不自动覆盖高风险语义字段。
 - P1 解析失败：P0 来源巡检仍保持成功，同时创建 `parse_conflict` 审核项并记录适配器键和有限错误摘要。

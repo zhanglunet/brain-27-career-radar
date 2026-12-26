@@ -155,3 +155,23 @@ test("third consecutive source failure is retained and sent to review", async ()
   assert.equal(checkLog?.params[7], 503);
   assert.match(String(checkLog?.params[9]), /HTTP 503/);
 });
+
+test("monitor identifies itself honestly and keeps that identity when a site refuses it", async () => {
+  for (const status of [200, 403, 503]) {
+    const requests = [];
+    await monitorSources(new FakeDatabase(source()), {
+      trigger: "test",
+      fetcher: async (_url, init) => {
+        requests.push(new Headers(init.headers));
+        return new Response("<main>official</main>", { status });
+      },
+    });
+
+    assert.equal(requests.length, status === 503 ? 2 : 1);
+    for (const headers of requests) {
+      assert.match(headers.get("user-agent"), /^Brain27CareerRadar\/[\d.]+ \(\+https:\/\/radar\.offer\.gripe; source-monitor\)$/);
+      const browserOnly = [...headers.keys()].filter((name) => /^sec-|^upgrade-insecure-requests$|^cookie$|^referer$/.test(name));
+      assert.deepEqual(browserOnly, []);
+    }
+  }
+});
