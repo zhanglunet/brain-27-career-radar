@@ -2,7 +2,7 @@
 
 面向 2027 年毕业的实验心理学硕士，持续汇总全球脑科学、认知神经科学、脑机接口与脑启发人工智能方向的博士、奖学金、高校科研助理和企业校招机会。
 
-[访问线上网站](https://openagent.hk) · [学术顶会](https://openagent.hk/conferences) · [持续发现](https://openagent.hk/discovery) · [2027 校招](https://openagent.hk/campus-2027) · [情报日报](https://openagent.hk/reports) · [全球地图](https://openagent.hk/map) · [大模型公司](https://openagent.hk/ai-companies) · [统一日历](https://openagent.hk/calendar) · [知识图谱](https://openagent.hk/knowledge-graph) · [北京](https://openagent.hk/beijing) · [上海](https://openagent.hk/shanghai) · [深圳](https://openagent.hk/shenzhen) · [英国](https://openagent.hk/uk) · [爱尔兰](https://openagent.hk/ireland) · [中国香港](https://openagent.hk/hong-kong) · [导师雷达](https://openagent.hk/researchers) · [双语论文](https://openagent.hk/papers)
+[访问线上网站](https://radar.offer.gripe) · [学术顶会](https://radar.offer.gripe/conferences) · [持续发现](https://radar.offer.gripe/discovery) · [2027 校招](https://radar.offer.gripe/campus-2027) · [情报日报](https://radar.offer.gripe/reports) · [全球地图](https://radar.offer.gripe/map) · [大模型公司](https://radar.offer.gripe/ai-companies) · [统一日历](https://radar.offer.gripe/calendar) · [知识图谱](https://radar.offer.gripe/knowledge-graph) · [北京](https://radar.offer.gripe/beijing) · [上海](https://radar.offer.gripe/shanghai) · [深圳](https://radar.offer.gripe/shenzhen) · [英国](https://radar.offer.gripe/uk) · [爱尔兰](https://radar.offer.gripe/ireland) · [中国香港](https://radar.offer.gripe/hong-kong) · [导师雷达](https://radar.offer.gripe/researchers) · [双语论文](https://radar.offer.gripe/papers)
 
 ![BRAIN / 27 脑科学与人工智能机会雷达首页](docs/images/brain-27-radar.jpg)
 
@@ -109,7 +109,7 @@ BRAIN / 27 除了这个网站，还有一个跑在你自己电脑上的本地助
 - 双语翻译：Cloudflare Workers AI；
 - 资源服务：Cloudflare Assets、Images；
 - 质量保障：TypeScript、ESLint、Node.js Test Runner；
-- 生产域名：[radar.openagent.hk](https://radar.openagent.hk)。
+- 生产域名：[radar.offer.gripe](https://radar.offer.gripe)。
 
 ## 本地开发
 
@@ -182,10 +182,10 @@ scripts/              发布环境检查脚本
 - [运行与部署操作手册](docs/OPERATIONS.md)
 - [开发日志](docs/DEVELOPMENT_LOG.md)
 - [部署记录](docs/DEPLOYMENT_LOG.md)
-- [线上系统说明](https://radar.openagent.hk/system)
-- [线上需求文档](https://radar.openagent.hk/prd)
-- [线上 P2 学术情报 PRD](https://radar.openagent.hk/prd/academic)
-- [线上 P2.3 PRD](https://openagent.hk/prd/knowledge-graph)
+- [线上系统说明](https://radar.offer.gripe/system)
+- [线上需求文档](https://radar.offer.gripe/prd)
+- [线上 P2 学术情报 PRD](https://radar.offer.gripe/prd/academic)
+- [线上 P2.3 PRD](https://radar.offer.gripe/prd/knowledge-graph)
 
 ## 信息使用边界
 

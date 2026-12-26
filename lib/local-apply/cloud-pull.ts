@@ -1,7 +1,7 @@
 /**
  * 云端只读拉取（PRD-097/T3 第二批 G20）——设计 §四的「摘要 API 降级」路径。
  *
- * 端点：自家部署的公开机会清单 API（radar.openagent.hk/api/opportunities，
+ * 端点：自家部署的公开机会清单 API（radar.offer.gripe/api/opportunities，
  * docs/OPERATIONS.md「网络层」明文允许：本地助手只允许向只读端点发 GET）。
  *
  * 红线（代码层执行）：
@@ -15,7 +15,7 @@
 import type { MatchOpportunity } from "./matcher.ts";
 
 /** 白名单只读端点（G23 守卫断言此字面量；改端点须同步守卫测试）。 */
-export const CLOUD_API_BASE = "https://radar.openagent.hk";
+export const CLOUD_API_BASE = "https://radar.offer.gripe";
 
 /** 白名单查询参数（封闭集合：只含公开搜索维度）。 */
 const ALLOWED_PARAMS = ["q", "region", "kind", "page"] as const;

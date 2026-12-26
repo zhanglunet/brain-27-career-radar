@@ -22,8 +22,8 @@ npm run verify
 全局搜索入口为 `/search`，完整机会清单为 `/opportunities`。发布后至少检查：
 
 ```bash
-curl -fsS 'https://radar.openagent.hk/api/search?q=脑机接口'
-curl -fsS 'https://radar.openagent.hk/api/opportunities?region=英国&sort=deadline'
+curl -fsS 'https://radar.offer.gripe/api/search?q=脑机接口'
+curl -fsS 'https://radar.offer.gripe/api/opportunities?region=英国&sort=deadline'
 ```
 
 搜索只返回公开机构、公开导师、非 rejected 论文、正式来源、历史报告和 `published=1` 的机会；全部机会 API 使用白名单筛选，不接受任意 SQL 排序或地区表达式。
@@ -35,7 +35,7 @@ curl -fsS 'https://radar.openagent.hk/api/opportunities?region=英国&sort=deadl
 ```bash
 npx wrangler d1 execute brain-27-career-radar --remote --config dist/server/wrangler.json \
   --command "SELECT status,started_at,feeds_checked,policies_checked,candidates_found,versions_added,failed_count FROM policy_sync_runs ORDER BY started_at DESC LIMIT 5; SELECT status,COUNT(*) FROM policy_candidates GROUP BY status;"
-curl -fsS 'https://radar.openagent.hk/api/policies'
+curl -fsS 'https://radar.offer.gripe/api/policies'
 ```
 
 候选数增加是正常现象，不表示新政策已经公开。官方页面失败时保留既有已核验政策；修复来源或等待下次 Cron，不要删除历史版本。
@@ -142,14 +142,13 @@ npx wrangler d1 execute brain-27-career-radar --local \
 
 ## 生产域名
 
-- 根域入口：`https://openagent.hk`
-- www 入口：`https://www.openagent.hk`
-- 雷达入口：`https://radar.openagent.hk`
+- 生产入口：`https://radar.offer.gripe`
 - 备用入口：`https://brain-27-career-radar.zhanglu-net.workers.dev`
+- 私有平台使用 `https://offer.gripe`，由独立 Worker `job-agent-platform` 提供，与本 Worker 的路由互不重叠。
 
-三个自定义域名必须同时保留在 `vite.config.ts` 的生产 `routes` 中。Wrangler 部署会把版本化路由同步到 Cloudflare；只在 Dashboard 临时增加、但没有写入配置的域名，后续部署可能被覆盖删除。
-- 三个域名当前均由本 Worker 接管并提供同一套雷达页面；如未来要把根域名或 `www` 交给其他站点，必须先修改并发布本配置，再调整 DNS，避免路由争用。
+域名常量在 `lib/site.ts`，生产 `routes` 从它读取；`lib/local-apply/cloud-pull.ts` 按守卫测试要求保留独立字面量，换域名时两处同步修改。Wrangler 部署会把版本化路由同步到 Cloudflare；只在 Dashboard 临时增加、但没有写入配置的域名，后续部署可能被覆盖删除。
 - Custom Domain 由生产构建中的 `routes[].custom_domain=true` 管理，发布时由 Cloudflare 创建 DNS 与证书。
+- `openagent.hk` 及其子域名已于 2026-12 过期停用，不续费。旧域名可能被他人注册，不得再写入代码、文档链接或请求标识。
 
 ## 故障处理
 

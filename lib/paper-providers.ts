@@ -1,3 +1,5 @@
+import { SITE_ORIGIN } from "./site.ts";
+
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RESULTS = 20;
 const MAX_ACCEPTED = 5;
@@ -289,7 +291,7 @@ async function fetchResponse(url: URL, fetcher: typeof fetch, label: string, acc
     const timeout = setTimeout(() => controller.abort(`${label} request timed out`), REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetcher(url, { headers: { Accept: accept, "User-Agent": "Brain27CareerRadar/0.5 (+https://radar.openagent.hk; admin@openagent.hk)" }, signal: controller.signal });
+      response = await fetcher(url, { headers: { Accept: accept, "User-Agent": `Brain27CareerRadar/0.5 (+${SITE_ORIGIN})` }, signal: controller.signal });
     } finally { clearTimeout(timeout); }
     if (response.status === 429 && attempt < 2) {
       const retryAfter = Number(response.headers.get("Retry-After"));
@@ -423,7 +425,6 @@ function normalizePmcid(value?: string | null): string | null {
 
 function addNcbiIdentity(url: URL): void {
   url.searchParams.set("tool", "brain27_career_radar");
-  url.searchParams.set("email", "admin@openagent.hk");
 }
 
 function withinMonths(value: string | null, now: Date, months: number): boolean {

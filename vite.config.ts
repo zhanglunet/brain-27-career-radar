@@ -1,5 +1,6 @@
 import vinext from "vinext";
 import { defineConfig } from "vite";
+import { SITE_HOST } from "./lib/site";
 
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
@@ -26,11 +27,7 @@ const localBindingConfig = {
   images: { binding: "IMAGES" },
   ai: { binding: "AI" },
   routes: productionD1Id
-    ? [
-        { pattern: "openagent.hk", custom_domain: true },
-        { pattern: "www.openagent.hk", custom_domain: true },
-        { pattern: "radar.openagent.hk", custom_domain: true },
-      ]
+    ? [{ pattern: SITE_HOST, custom_domain: true }]
     : [],
   triggers: { crons: ["0 1,7,13,19 * * *", "30 2,8,14,20 * * *"] },
   observability: {
