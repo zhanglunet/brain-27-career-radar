@@ -29,7 +29,7 @@ const localBindingConfig = {
   routes: productionD1Id
     ? [{ pattern: SITE_HOST, custom_domain: true }]
     : [],
-  triggers: { crons: ["0 1,7,13,19 * * *", "30 2,8,14,20 * * *"] },
+  triggers: { crons: ["0 1,7,13,19 * * *", "10,30,50 * * * *"] },
   observability: {
     enabled: true,
     logs: { head_sampling_rate: 1 },

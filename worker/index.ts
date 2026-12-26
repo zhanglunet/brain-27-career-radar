@@ -8,6 +8,7 @@ import { refreshIntelligenceReports } from "../lib/intelligence-reports";
 import { discoverOrganizations } from "../lib/organization-discovery";
 import { syncResearchPolicies } from "../lib/policy-monitor";
 import { syncAcademicConferences } from "../lib/conference-monitor";
+import { cronWorkload } from "../lib/cron-schedule";
 
 // Image security config. SVG sources with .svg extension auto-skip the
 // optimization endpoint on the client side (served directly, no proxy).
@@ -48,7 +49,12 @@ const worker = {
       receivedAt: new Date().toISOString(),
       cron:controller.cron,
     }));
-    if(controller.cron==="30 2,8,14,20 * * *"){
+    const workload = cronWorkload(controller.cron, controller.scheduledTime);
+    if (workload === "sources") {
+      ctx.waitUntil(monitorSources(env.DB, { trigger: "cron" }).then(() => undefined));
+      return;
+    }
+    if (workload === "policy") {
       ctx.waitUntil(Promise.allSettled([
         syncResearchPolicies(env.DB,{trigger:"cron"}),
         syncAcademicConferences(env.DB,{trigger:"cron"}),
@@ -60,7 +66,6 @@ const worker = {
       return;
     }
     ctx.waitUntil(Promise.allSettled([
-      monitorSources(env.DB, { trigger: "cron" }),
       syncAcademicPapers(env.DB, { trigger: "cron" }).then(() => translatePendingPapers(env.DB, env.AI)),
       discoverOrganizations(env.DB, { trigger: "cron" }),
     ]).then((results) => {

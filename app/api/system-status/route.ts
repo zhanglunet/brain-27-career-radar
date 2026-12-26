@@ -1,3 +1,5 @@
+import { DISCOVERY_CRON, SOURCE_AND_POLICY_CRON, nextSourceRun } from "../../../lib/cron-schedule";
+
 type CountRow = {
   total: number;
   enabled?: number;
@@ -16,7 +18,7 @@ type LatestRunRow = {
   failed_count: number;
 };
 
-const SCHEDULE = "0 1,7,13,19 * * *";
+const SCHEDULE = DISCOVERY_CRON;
 const POLICY_SCHEDULE="30 2,8,14,20 * * *";
 
 export async function GET() {
@@ -69,7 +71,7 @@ export async function GET() {
       env.DB.prepare("SELECT COUNT(*) AS total FROM conference_sync_runs").first<CountRow>(),
     ]);
     const generatedAt = new Date();
-    const nextScheduledAt = nextScheduledUtcHour(generatedAt, [1, 7, 13, 19]).toISOString();
+    const nextScheduledAt = nextSourceRun(generatedAt).toISOString();
 
     return Response.json({
       generatedAt: generatedAt.toISOString(),
@@ -109,8 +111,9 @@ export async function GET() {
       automation: {
         configured: true,
         schedule: SCHEDULE,
+        sourceSchedule: SOURCE_AND_POLICY_CRON,
         policySchedule:POLICY_SCHEDULE,
-        scheduleLabel: "职业/论文每 6 小时；科研政策与顶会错峰每 6 小时",
+        scheduleLabel: "职业来源每 20 分钟一批；论文、科研政策与顶会错峰每 6 小时",
         nextScheduledAt,
         checkedSources: number(sourceStats?.ever_succeeded),
         failingSources: number(sourceStats?.currently_failing),
@@ -145,18 +148,6 @@ export async function GET() {
       error: "system status is temporarily unavailable",
     }, { status: 503 });
   }
-}
-
-function nextScheduledUtcHour(now: Date, hours: number[]): Date {
-  for (const hour of hours) {
-    const candidate = new Date(now);
-    candidate.setUTCHours(hour, 0, 0, 0);
-    if (candidate.getTime() > now.getTime()) return candidate;
-  }
-  const next = new Date(now);
-  next.setUTCDate(next.getUTCDate() + 1);
-  next.setUTCHours(hours[0] ?? 1, 0, 0, 0);
-  return next;
 }
 
 function number(value: number | undefined | null): number {

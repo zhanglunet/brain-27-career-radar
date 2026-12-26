@@ -30,7 +30,7 @@ curl -fsS 'https://radar.offer.gripe/api/opportunities?region=英国&sort=deadli
 
 科研政策入口为 `/policies`，同步运行写入 `policy_sync_runs`，自动发现链接写入不公开的 `policy_candidates`，已核验页面变化写入 `policy_versions`。生产核查命令：
 
-政策使用独立错峰 Cron `30 2,8,14,20 * * *`，职业、论文和机构发现继续使用 `0 1,7,13,19 * * *`。两者分开调用 Worker，避免论文提供方与政策目录共享同一次子请求额度。
+论文和机构发现使用 `0 1,7,13,19 * * *`。职业来源与政策共用触发器 `10,30,50 * * * *`：UTC 02:30、08:30、14:30、20:30 执行政策与顶会，其余时刻各检查最多 10 个到期职业来源。每次触发都是独立的 Worker 调用，各有自己的子请求额度（免费计划每次 50 个外部请求）。
 
 ```bash
 npx wrangler d1 execute brain-27-career-radar --remote --config dist/server/wrangler.json \
@@ -171,7 +171,8 @@ npx wrangler d1 execute brain-27-career-radar --local \
 
 ## 调度频率
 
-- Cron：`0 1,7,13,19 * * *`。
+- Cron：`0 1,7,13,19 * * *`（论文、机构发现）与 `10,30,50 * * * *`（职业来源分批；其中 4 个时刻为政策与顶会），分派见 `lib/cron-schedule.ts`。
+- 连续 10 次以上返回 HTTP 错误的来源降为每 24 小时检查一次；子请求额度耗尽不计入来源失败，留给下一批。
 - 重点来源：每 6 小时到期，包括牛津、剑桥、UCL、清华、北大、香港，以及上海、深圳高校和企业。
 - 普通来源：每 24 小时到期；Cron 触发但未到期时不会重复访问。
 - 招聘列表候选：随来源间隔执行，Critical 每 6 小时、High 通常每 12 小时、普通每 24 小时。
