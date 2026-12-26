@@ -12,6 +12,8 @@ export type P1Source = {
 };
 
 export type P1PipelineSummary = {
+  /** Postings found in this document, whether new or already known. */
+  extractedCount: number;
   discoveredCount: number;
   evidenceCount: number;
   changeSetCount: number;
@@ -42,7 +44,7 @@ export async function processSourceDocument(
     html: input.html,
   };
   const candidates = adapter.extract(document).slice(0, 25);
-  const summary: P1PipelineSummary = { discoveredCount: 0, evidenceCount: 0, changeSetCount: 0, appliedCount: 0 };
+  const summary: P1PipelineSummary = { extractedCount: candidates.length, discoveredCount: 0, evidenceCount: 0, changeSetCount: 0, appliedCount: 0 };
 
   for (const candidate of candidates) {
     const dedupeKey = await sha256(candidate.canonicalUrl);

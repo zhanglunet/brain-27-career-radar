@@ -393,8 +393,8 @@ async function writeSourceCheckLog(
   await db.prepare(
     `INSERT INTO source_check_logs
      (id, source_id, run_id, checked_at, outcome, ok, changed, status_code, final_url, error_summary,
-      candidates_count, evidence_count, change_sets_count, applied_count)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      extracted_count, candidates_count, evidence_count, change_sets_count, applied_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(run_id, source_id) DO UPDATE SET
        checked_at = excluded.checked_at,
        outcome = excluded.outcome,
@@ -403,6 +403,7 @@ async function writeSourceCheckLog(
        status_code = excluded.status_code,
        final_url = excluded.final_url,
        error_summary = excluded.error_summary,
+       extracted_count = excluded.extracted_count,
        candidates_count = excluded.candidates_count,
        evidence_count = excluded.evidence_count,
        change_sets_count = excluded.change_sets_count,
@@ -418,6 +419,7 @@ async function writeSourceCheckLog(
     input.statusCode,
     input.finalUrl,
     input.errorSummary?.slice(0, 500) ?? null,
+    input.p1Summary?.extractedCount ?? null,
     input.p1Summary?.discoveredCount ?? 0,
     input.p1Summary?.evidenceCount ?? 0,
     input.p1Summary?.changeSetCount ?? 0,

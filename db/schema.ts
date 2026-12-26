@@ -163,6 +163,7 @@ export const sourceCheckLogs = sqliteTable("source_check_logs", {
   statusCode: integer("status_code"),
   finalUrl: text("final_url"),
   errorSummary: text("error_summary"),
+  extractedCount: integer("extracted_count"),
   candidatesCount: integer("candidates_count").notNull().default(0),
   evidenceCount: integer("evidence_count").notNull().default(0),
   changeSetsCount: integer("change_sets_count").notNull().default(0),

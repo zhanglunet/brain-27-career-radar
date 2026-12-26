@@ -10,6 +10,7 @@ type CheckLogRow = {
   status_code: number | null;
   final_url: string | null;
   error_summary: string | null;
+  extracted_count: number | null;
   candidates_count: number;
   evidence_count: number;
   change_sets_count: number;
@@ -101,7 +102,7 @@ export async function GET(request: Request) {
     const listStatement = env.DB.prepare(
       `SELECT scl.id, scl.run_id, scl.source_id, s.name AS source_name, s.coverage, s.regions_json,
               scl.checked_at, scl.outcome, scl.status_code, scl.final_url, scl.error_summary,
-              scl.candidates_count, scl.evidence_count, scl.change_sets_count, scl.applied_count, sr.trigger
+              scl.extracted_count, scl.candidates_count, scl.evidence_count, scl.change_sets_count, scl.applied_count, sr.trigger
        ${join} ${where}
        ORDER BY scl.checked_at DESC
        LIMIT ? OFFSET ?`,
@@ -175,6 +176,7 @@ export async function GET(request: Request) {
         statusCode: row.status_code,
         finalUrl: row.final_url,
         errorSummary: row.error_summary,
+        extractedCount: row.extracted_count,
         candidatesCount: row.candidates_count,
         evidenceCount: row.evidence_count,
         changeSetsCount: row.change_sets_count,
